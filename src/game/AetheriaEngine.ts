@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type {
   CharacterProfile,
   ClassId,
@@ -43,6 +47,7 @@ import {
   type EchoPhantomRig,
 } from './animeCharacterMesh';
 import { buildAnimeOpenWorld, type WorldAnimatedProps } from './animeWorldBuilder';
+import { attachGlbCharacterAndWeapon, type GlbCharacterController } from './glbCharacterRig';
 import { buildCompanionSpiritRig, buildEnemyRig, type EnemyVisualRig } from './enemyMeshFactory';
 import { soundEngine } from './soundEngine';
 
@@ -297,6 +302,8 @@ export class AetheriaEngine {
   private sunLight: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private studioKeyLight!: THREE.PointLight;
   private studioRimLight!: THREE.PointLight;
   private customCameraMode: 'full' | 'closeup' = 'full';
@@ -313,6 +320,7 @@ export class AetheriaEngine {
 
   // Player state
   private playerRig!: AnimeCharacterRig;
+  private glbCharControllers: GlbCharacterController[] = [];
   private px = 0;
   private py = 0;
   private pz = 4.5;
@@ -496,6 +504,15 @@ export class AetheriaEngine {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.setAttribute('data-testid', 'game-canvas');
+
+    // Anime post-processing pipeline: RenderPass + subtle UnrealBloomPass + OutputPass
+    const initW = Math.max(1, container.clientWidth || window.innerWidth);
+    const initH = Math.max(1, container.clientHeight || window.innerHeight);
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.22, 0.25, 0.92);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     // Studio RoomEnvironment PMREM on every device for metallic weapons & crystals
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -963,6 +980,8 @@ export class AetheriaEngine {
 
   private rebuildResonatorSquad(fullRestore = false) {
     const prevSlots = this.squad;
+    this.glbCharControllers.forEach((c) => c?.dispose());
+    this.glbCharControllers = [];
     const presets = buildResonatorSquad(this.profile.name, this.profile.classId, this.profile.appearance);
     const nextSquad: SquadMemberState[] = presets.map((preset, idx) => {
       const stats = computeCharacterStats(
@@ -977,6 +996,17 @@ export class AetheriaEngine {
       rig.root.rotation.y = this.pyaw;
       rig.root.visible = idx === this.activeSlotIndex;
       this.scene.add(rig.root);
+
+      if (idx === 0) {
+        void attachGlbCharacterAndWeapon(rig.root, rig.bodyGroup, rig.weaponPivot).then((ctrl) => {
+          if (this.destroyed || !rig.root.parent) {
+            ctrl.dispose();
+            return;
+          }
+          this.glbCharControllers[idx]?.dispose();
+          this.glbCharControllers[idx] = ctrl;
+        });
+      }
 
       const prev = prevSlots[idx];
       const hp = fullRestore || !prev ? stats.maxHp : Math.min(stats.maxHp, Math.max(1, prev.hp));
@@ -1006,6 +1036,42 @@ export class AetheriaEngine {
 
   private getActiveClassId(): ClassId {
     return this.squad[this.activeSlotIndex]?.preset.classId ?? this.profile.classId;
+  }
+
+  private updateActiveGlbCharacter(dt: number, elapsed: number, idleOnly = false) {
+    const ctrl = this.glbCharControllers[this.activeSlotIndex];
+    if (!ctrl) return;
+    if (idleOnly) {
+      ctrl.setState('idle');
+      ctrl.update(dt, {
+        speed: 0,
+        grounded: true,
+        verticalVel: 0,
+        gaitPhase: 0,
+        attackTimer: 0,
+        comboStep: 0,
+        elapsed,
+        squashX: 1,
+        squashY: 1,
+      });
+      return;
+    }
+
+    const horizSpeed = Math.hypot(this.pvx, this.pvz);
+    const animState =
+      this.attackTimer > 0 ? 'attack' : horizSpeed > 0.4 && this.grounded ? 'run' : 'idle';
+    ctrl.setState(animState);
+    ctrl.update(dt, {
+      speed: horizSpeed,
+      grounded: this.grounded,
+      verticalVel: this.pvy,
+      gaitPhase: this.gaitPhase,
+      attackTimer: this.attackTimer,
+      comboStep: this.comboStep,
+      elapsed,
+      squashX: this.squashX,
+      squashY: this.squashY,
+    });
   }
 
   private getActiveAppearance() {
@@ -1546,6 +1612,7 @@ export class AetheriaEngine {
   private onContextLost = (e: Event) => {
     e.preventDefault();
     this.contextLost = true;
+    console.warn('[AetheriaEngine] WebGL context lost!');
   };
 
   private onContextRestored = () => {
@@ -1690,6 +1757,9 @@ export class AetheriaEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer?.setSize(w, h);
+    this.bloomPass?.resolution.set(w, h);
   }
 
   private spawnVfxRing(x: number, y: number, z: number, color: string, maxScale: number, duration: number) {
@@ -2695,6 +2765,7 @@ export class AetheriaEngine {
     if (this.phase === 'title') {
       this.titleAngle += dt * 0.14;
       this.animateIdleRig(this.playerRig, elapsed);
+      this.updateActiveGlbCharacter(dt, elapsed, true);
       const camX = Math.sin(this.titleAngle) * 15 + 3;
       const camZ = Math.cos(this.titleAngle) * 14 + 5;
       const camY = 5.4 + Math.sin(this.titleAngle * 1.4) * 0.7;
@@ -2706,6 +2777,7 @@ export class AetheriaEngine {
     if (this.phase === 'customizing') {
       this.playerRig.root.rotation.y = this.customSpinYaw;
       this.animateIdleRig(this.playerRig, elapsed);
+      this.updateActiveGlbCharacter(dt, elapsed, true);
       // Position studio 45-deg Rembrandt warm key & cool back rim light around character
       this.studioKeyLight.position.set(this.px - 1.65, this.py + 2.25, this.pz + 1.15);
       this.studioRimLight.position.set(this.px + 1.45, this.py + 1.98, this.pz - 1.45);
@@ -3040,6 +3112,7 @@ export class AetheriaEngine {
       this.playerRig.rightArm.rotation.y = 0;
       this.playerRig.bodyGroup.rotation.y *= 0.8;
     }
+    this.updateActiveGlbCharacter(simDt, elapsed, false);
 
     // Update 3D Target Reticle underneath active/locked enemy
     const reticleTarget = this.findCombatTarget(13);
@@ -3927,6 +4000,7 @@ export class AetheriaEngine {
       if (this.avgFrameMs > 34 && this.frameCounter % 60 === 0) {
         this.adaptiveDownscaled = true;
         this.renderer.setPixelRatio(0.82);
+        this.composer?.setPixelRatio(0.82);
         this.renderer.shadowMap.enabled = false;
         this.sunLight.castShadow = false;
       }
@@ -3953,6 +4027,10 @@ export class AetheriaEngine {
 
   public dispose() {
     this.destroyed = true;
+    this.composer?.dispose();
+    this.bloomPass?.dispose();
+    this.glbCharControllers.forEach((c) => c?.dispose());
+    this.glbCharControllers = [];
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.resizeObserver.disconnect();

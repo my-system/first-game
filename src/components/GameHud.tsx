@@ -850,11 +850,17 @@ export const GameHud = memo(function GameHud({
             </span>
           </button>
 
-          {/* 3 Active Resonator Class Skills */}
+          {/* 3 Active Resonator Class Skills + 4th Skill Icon */}
           {cls.skills.map((skill, idx) => {
             const cd = hud.cooldowns[idx];
             const notEnoughMp = hud.mp < skill.mpCost;
             const disabled = cd > 0 || notEnoughMp;
+            const iconMap = [
+              '/ui_icons/skill_1_crescent_slash.png',
+              '/ui_icons/skill_2_wind_vortex.png',
+              '/ui_icons/skill_3_aether_shield.png',
+              '/ui_icons/skill_4_meteor_blade.png',
+            ];
             return (
               <button
                 key={skill.id}
@@ -866,19 +872,27 @@ export const GameHud = memo(function GameHud({
                 }}
                 aria-label={`${skill.name} [${skill.keyLabel}] - ${skill.roleClue}`}
                 title={`${skill.name} · ${skill.roleClue} (${skill.mpCost} MP)`}
-                className={`relative w-10 h-11 sm:w-16 sm:h-14 rounded-lg border flex flex-col items-center justify-center px-0.5 sm:px-1 transition-colors cursor-pointer shrink-0 ${
+                className={`relative w-10 h-11 sm:w-16 sm:h-14 rounded-lg border flex flex-col items-center justify-center px-0.5 sm:px-1 transition-colors cursor-pointer shrink-0 overflow-hidden ${
                   disabled
                     ? 'bg-[#090f1d] border-white/10 opacity-65'
-                    : 'bg-[#132038] hover:bg-[#1e3256] border-white/25'
+                    : 'bg-[#0c162b] hover:bg-[#162747] border-[#e8c584]/50 shadow-[0_0_12px_rgba(56,189,248,0.2)]'
                 }`}
               >
+                <img
+                  src={iconMap[idx] ?? iconMap[3]}
+                  alt=""
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                  className="w-5 h-5 sm:w-7 sm:h-7 object-contain pointer-events-none"
+                />
                 <span
-                  className="text-[9px] sm:text-[11px] font-semibold leading-tight text-center truncate w-full"
+                  className="text-[8px] sm:text-[10px] font-semibold leading-tight text-center truncate w-full"
                   style={{ color: skill.vfxColor }}
                 >
                   {skill.name.split(' ')[0]}
                 </span>
-                <span className="text-[8px] sm:text-[9px] font-mono-num text-[#94a3b8] mt-0.5">
+                <span className="text-[8px] sm:text-[9px] font-mono-num text-[#94a3b8]">
                   {cd > 0 ? `${cd.toFixed(1)}s` : `${skill.mpCost}MP`}
                 </span>
                 <span className="hidden sm:inline absolute top-0.5 left-1 text-[9px] font-mono-num text-[#e8c584]">

@@ -2,6 +2,13 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BOSS_ARENA_CENTER, groundHeightAt } from './combatMath';
 import { getToonGradientMap } from './animeCharacterMesh';
+import {
+  applyAnimeCelShading,
+  cloneGlbScene,
+  loadGlbSafe,
+  loadSeamlessTextureSafe,
+  normalizeModelToGround,
+} from './glbAssetLoader';
 
 import type { TimeOfDay } from '../types/game';
 
@@ -236,6 +243,17 @@ export function buildAnimeOpenWorld(
   const terrain = new THREE.Mesh(terrainGeo, terrainMat);
   terrain.receiveShadow = true;
   scene.add(terrain);
+
+  void loadSeamlessTextureSafe(
+    '/textures/grass_meadow_seamless.png',
+    24,
+    24,
+    Math.min(4, renderer.capabilities.getMaxAnisotropy()),
+  ).then((tex) => {
+    if (!tex) return;
+    terrainMat.map = tex;
+    terrainMat.needsUpdate = true;
+  });
 
   // Ornamental inlaid golden-stone Sanctuary Plaza rings (offset +0.025 on Y to prevent Z-fighting)
   const plazaRingMat = new THREE.MeshBasicMaterial({
@@ -715,6 +733,68 @@ export function buildAnimeOpenWorld(
     root: elaraRoot,
     marker,
   };
+
+  // Optional GLB environment upgrade: seamlessly replaces primitive trees, rocks, and ruin pillars when .glb files exist
+  void Promise.all([
+    loadGlbSafe('/models/aetheria_tree.glb'),
+    loadGlbSafe('/models/aetheria_rock.glb'),
+    loadGlbSafe('/models/aetheria_ruin_pillar.glb'),
+  ]).then(([treeGltf, rockGltf, pillarGltf]) => {
+    if (treeGltf) {
+      sakuraTrunks.visible = false;
+      sakuraCrowns.visible = false;
+      pineTrunks.visible = false;
+      pineCrowns.visible = false;
+      const baseTree = cloneGlbScene(treeGltf, false);
+      applyAnimeCelShading(baseTree);
+      normalizeModelToGround(baseTree, 6.5);
+      const treeGroup = new THREE.Group();
+      for (const t of [...sakuraTreePositions, ...pineTreePositions]) {
+        const clone = baseTree.clone(true);
+        clone.position.set(t.x, groundHeightAt(t.x, t.z), t.z);
+        clone.rotation.y = t.rot;
+        clone.scale.multiplyScalar(t.scale);
+        treeGroup.add(clone);
+      }
+      scene.add(treeGroup);
+    }
+
+    if (rockGltf) {
+      monoRocks.visible = false;
+      const baseRock = cloneGlbScene(rockGltf, false);
+      applyAnimeCelShading(baseRock);
+      normalizeModelToGround(baseRock, 5.5);
+      const rockGroup = new THREE.Group();
+      for (const m of monoPositions) {
+        const clone = baseRock.clone(true);
+        clone.position.set(m.mx, groundHeightAt(m.mx, m.mz), m.mz);
+        clone.rotation.y = m.angle;
+        clone.scale.multiplyScalar(m.hScale);
+        rockGroup.add(clone);
+      }
+      scene.add(rockGroup);
+    }
+
+    if (pillarGltf) {
+      const basePillar = cloneGlbScene(pillarGltf, false);
+      applyAnimeCelShading(basePillar);
+      normalizeModelToGround(basePillar, 6.0);
+      const pillarGroup = new THREE.Group();
+      for (const [px, pz, pScale] of [
+        [-22, -16, 1.0],
+        [-28, -11, 1.15],
+        [-19, -24, 0.9],
+        [24, 18, 1.05],
+        [30, 12, 0.95],
+      ] as const) {
+        const clone = basePillar.clone(true);
+        clone.position.set(px, groundHeightAt(px, pz), pz);
+        clone.scale.multiplyScalar(pScale);
+        pillarGroup.add(clone);
+      }
+      scene.add(pillarGroup);
+    }
+  });
 
   return {
     spireCrystal,
