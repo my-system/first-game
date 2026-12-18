@@ -1,0 +1,8 @@
+{
+  "name": "Aetheria Chronicles",
+  "description": "Game MMORPG 3D bergaya anime dengan pertarungan real-time open-world, kustomisasi karakter mendalam, mode co-op multiplayer, dan sistem guild.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

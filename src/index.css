@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-body);
+    background-color: #0b1220;
+    color: #f5f3ef;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.hud-text-stroke {
+  text-shadow:
+    0 1px 2px rgba(7, 11, 20, 0.92),
+    0 0 8px rgba(7, 11, 20, 0.65);
+}
+
+.anime-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.anime-scroll::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.anime-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 114, 0.45);
+  border-radius: 3px;
+}
+
+.anime-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 114, 0.7);
+}

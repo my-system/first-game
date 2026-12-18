@@ -1,0 +1,356 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidClass(val) {
+      return val is string && val in ['bladeweaver', 'arcanist', 'valkyrie', 'shadowblade'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidAppearance(app) {
+      return app is map
+        && app.keys().hasAll([
+          'hairStyle', 'hairColor', 'hairHighlight',
+          'eyeStyle', 'eyeColor', 'skinTone',
+          'outfitStyle', 'primaryColor', 'secondaryColor',
+          'accessory', 'auraColor', 'heightScale', 'buildScale'
+        ])
+        && app.keys().hasOnly([
+          'hairStyle', 'hairColor', 'hairHighlight',
+          'eyeStyle', 'eyeColor', 'skinTone',
+          'outfitStyle', 'primaryColor', 'secondaryColor',
+          'accessory', 'auraColor', 'heightScale', 'buildScale'
+        ])
+        && app.hairStyle is string && app.hairStyle in ['spiky', 'flowing', 'twintails', 'ponytail', 'bob', 'crest']
+        && isValidHexColor(app.hairColor)
+        && isValidHexColor(app.hairHighlight)
+        && app.eyeStyle is string && app.eyeStyle in ['sharp', 'bright', 'calm', 'mystic']
+        && isValidHexColor(app.eyeColor)
+        && isValidHexColor(app.skinTone)
+        && app.outfitStyle is string && app.outfitStyle in ['skyknight', 'ronin', 'arcanerobe', 'shadowcloak']
+        && isValidHexColor(app.primaryColor)
+        && isValidHexColor(app.secondaryColor)
+        && app.accessory is string && app.accessory in ['none', 'wings', 'cape', 'halo', 'scarf', 'nekomimi']
+        && isValidHexColor(app.auraColor)
+        && app.heightScale is number && app.heightScale >= 0.85 && app.heightScale <= 1.2
+        && app.buildScale is number && app.buildScale >= 0.85 && app.buildScale <= 1.2;
+    }
+
+    function isValidCharacter(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'classId', 'level', 'xp', 'gold',
+          'bossKills', 'guildId', 'appearance', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'classId', 'level', 'xp', 'gold',
+          'bossKills', 'guildId', 'appearance', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 24 && data.name.matches('^[a-zA-Z0-9 _\\-]+$')
+        && isValidClass(data.classId)
+        && data.level is int && data.level >= 1 && data.level <= 99
+        && data.xp is int && data.xp >= 0 && data.xp <= 9999999
+        && data.gold is int && data.gold >= 0 && data.gold <= 99999999
+        && data.bossKills is int && data.bossKills >= 0 && data.bossKills <= 999999
+        && data.guildId is string && data.guildId.size() <= 128 && (data.guildId == '' || isValidId(data.guildId))
+        && isValidAppearance(data.appearance)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuild(data) {
+      return data.keys().hasAll([
+          'name', 'tag', 'motto', 'emblemColor', 'emblemIcon',
+          'leaderId', 'leaderName', 'level', 'exp', 'memberCount',
+          'isRecruiting', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'tag', 'motto', 'emblemColor', 'emblemIcon',
+          'leaderId', 'leaderName', 'level', 'exp', 'memberCount',
+          'isRecruiting', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 28 && data.name.matches('^[a-zA-Z0-9 _\\-]+$')
+        && data.tag is string && data.tag.size() >= 2 && data.tag.size() <= 5 && data.tag.matches('^[A-Z0-9]+$')
+        && data.motto is string && data.motto.size() >= 2 && data.motto.size() <= 120
+        && isValidHexColor(data.emblemColor)
+        && data.emblemIcon is string && data.emblemIcon in ['blade', 'star', 'crown', 'wing', 'flame', 'crystal']
+        && data.leaderId is string && isValidId(data.leaderId)
+        && data.leaderName is string && data.leaderName.size() >= 2 && data.leaderName.size() <= 24
+        && data.level is int && data.level >= 1 && data.level <= 50
+        && data.exp is int && data.exp >= 0 && data.exp <= 9999999
+        && data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 50
+        && data.isRecruiting is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuildMember(data, guildId) {
+      return data.keys().hasAll([
+          'userId', 'guildId', 'characterName', 'classId',
+          'level', 'role', 'contribution', 'joinedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'guildId', 'characterName', 'classId',
+          'level', 'role', 'contribution', 'joinedAt'
+        ])
+        && data.userId is string && isValidId(data.userId)
+        && data.guildId is string && data.guildId == guildId
+        && data.characterName is string && data.characterName.size() >= 2 && data.characterName.size() <= 24
+        && isValidClass(data.classId)
+        && data.level is int && data.level >= 1 && data.level <= 99
+        && data.role is string && data.role in ['leader', 'officer', 'member']
+        && data.contribution is int && data.contribution >= 0 && data.contribution <= 9999999
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidGuildMessage(data, guildId) {
+      return data.keys().hasAll([
+          'guildId', 'authorId', 'authorName', 'authorRole',
+          'type', 'content', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'guildId', 'authorId', 'authorName', 'authorRole',
+          'type', 'content', 'createdAt'
+        ])
+        && data.guildId is string && data.guildId == guildId
+        && data.authorId is string && data.authorId == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 24
+        && data.authorRole is string && data.authorRole in ['leader', 'officer', 'member']
+        && data.type is string && data.type in ['chat', 'announcement']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 280
+        && data.createdAt is timestamp;
+    }
+
+    function isGuildMember(guildId) {
+      return exists(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid));
+    }
+
+    // --- Collection: characters ---
+    match /characters/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidCharacter(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidCharacter(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'classId', 'level', 'xp', 'gold', 'bossKills', 'guildId', 'appearance', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Collection: guilds ---
+    match /guilds/{guildId} {
+      allow get: if isSignedIn()
+        && isValidId(guildId)
+        && (existing().isRecruiting == true || isGuildMember(guildId));
+
+      allow list: if isSignedIn()
+        && (existing().isRecruiting == true || existing().leaderId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(guildId)
+        && isValidGuild(incoming())
+        && incoming().leaderId == request.auth.uid
+        && incoming().level == 1
+        && incoming().exp == 0
+        && incoming().memberCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidId(guildId)
+        && isValidGuild(incoming())
+        && incoming().leaderId == existing().leaderId
+        && incoming().name == existing().name
+        && incoming().tag == existing().tag
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Leader updates guild settings
+          (
+            existing().leaderId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['motto', 'emblemColor', 'emblemIcon', 'isRecruiting', 'updatedAt'])
+          )
+          // Action 2: New member joins atomically
+          || (
+            existing().isRecruiting == true
+            && !isGuildMember(guildId)
+            && existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid))
+            && incoming().memberCount == existing().memberCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+          )
+          // Action 3: Existing non-leader leaves atomically
+          || (
+            isGuildMember(guildId)
+            && existing().leaderId != request.auth.uid
+            && !existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid))
+            && incoming().memberCount == existing().memberCount - 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+          )
+          // Action 4: Leader kicks member (decrements memberCount)
+          || (
+            existing().leaderId == request.auth.uid
+            && incoming().memberCount == existing().memberCount - 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+          )
+          // Action 5: Member contributes Guild Quest EXP
+          || (
+            isGuildMember(guildId)
+            && incoming().exp >= existing().exp
+            && incoming().exp <= existing().exp + 500
+            && incoming().level >= existing().level
+            && incoming().level <= existing().level + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['exp', 'level', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(guildId)
+        && existing().leaderId == request.auth.uid;
+
+      // --- Subcollection: members ---
+      match /members/{memberId} {
+        allow get: if isSignedIn()
+          && isValidId(guildId)
+          && isValidId(memberId)
+          && (request.auth.uid == memberId || isGuildMember(guildId));
+
+        allow list: if isSignedIn()
+          && existing().guildId == guildId
+          && isGuildMember(guildId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(guildId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidGuildMember(incoming(), guildId)
+          && incoming().userId == request.auth.uid
+          && incoming().contribution == 0
+          && incoming().joinedAt == request.time
+          && (
+            (
+              incoming().role == 'leader'
+              && getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.leaderId == request.auth.uid
+            )
+            || (
+              incoming().role == 'member'
+              && exists(/databases/$(database)/documents/guilds/$(guildId))
+              && get(/databases/$(database)/documents/guilds/$(guildId)).data.isRecruiting == true
+              && getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.memberCount
+                 == get(/databases/$(database)/documents/guilds/$(guildId)).data.memberCount + 1
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(guildId)
+          && isValidId(memberId)
+          && isValidGuildMember(incoming(), guildId)
+          && incoming().userId == existing().userId
+          && incoming().guildId == existing().guildId
+          && incoming().joinedAt == existing().joinedAt
+          && exists(/databases/$(database)/documents/guilds/$(guildId))
+          && (
+            // Action 1: Leader promotes/demotes another member
+            (
+              get(/databases/$(database)/documents/guilds/$(guildId)).data.leaderId == request.auth.uid
+              && memberId != request.auth.uid
+              && incoming().role in ['officer', 'member']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role'])
+            )
+            // Action 2: Member syncs own character stats/contribution
+            || (
+              request.auth.uid == memberId
+              && incoming().role == existing().role
+              && incoming().contribution >= existing().contribution
+              && incoming().contribution <= existing().contribution + 500
+              && incoming().diff(existing()).affectedKeys().hasOnly(['characterName', 'classId', 'level', 'contribution'])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(guildId)
+          && isValidId(memberId)
+          && exists(/databases/$(database)/documents/guilds/$(guildId))
+          && (
+            (request.auth.uid == memberId && existing().role != 'leader')
+            || (get(/databases/$(database)/documents/guilds/$(guildId)).data.leaderId == request.auth.uid && memberId != request.auth.uid)
+          );
+      }
+
+      // --- Subcollection: messages ---
+      match /messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(guildId)
+          && isValidId(messageId)
+          && isGuildMember(guildId);
+
+        allow list: if isSignedIn()
+          && existing().guildId == guildId
+          && isGuildMember(guildId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(guildId)
+          && isValidId(messageId)
+          && isValidGuildMessage(incoming(), guildId)
+          && incoming().createdAt == request.time
+          && isGuildMember(guildId)
+          && incoming().authorRole == get(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)).data.role
+          && (
+            incoming().type == 'chat'
+            || get(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)).data.role in ['leader', 'officer']
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(guildId)
+          && isValidId(messageId)
+          && isGuildMember(guildId)
+          && existing().authorId == request.auth.uid;
+      }
+    }
+  }
+}
