@@ -13,37 +13,96 @@ import {
   type AutoRiggedHumanoid,
   type GlbCharacterMotion,
 } from './humanoidAutoRig';
+import type {
+  CharacterAppearance,
+  CharacterModelFormat,
+  ClassId,
+  GenderId,
+} from '../types/game';
+import { buildClassWeaponSet, type WeaponSetHandle } from './classWeaponFactory';
+import {
+  applyJobCombatChoreography,
+  type HumanoidChoreographyTargets,
+  type JobActionMotionExtras,
+} from './jobCombatChoreography';
+import { createMixamoRetargeter, type MixamoRetargeter } from './mixamoRetargeter';
+import { attachVrmCharacterAndWeapon } from './vrmCharacterRig';
 
-export type { GlbCharacterMotion };
-export type CharacterAnimState = 'idle' | 'run' | 'attack';
+export type { GlbCharacterMotion, JobActionMotionExtras };
+export type ExtendedCharacterMotion = GlbCharacterMotion & JobActionMotionExtras;
+export type CharacterAnimState = 'idle' | 'combat_idle' | 'run' | 'attack' | 'dash' | 'skill' | 'jump';
 
 export interface GlbCharacterController {
   hasGlbCharacter: boolean;
   hasSkeletalAnimation: boolean;
-  setState: (state: CharacterAnimState) => void;
-  update: (dt: number, motion?: GlbCharacterMotion) => void;
+  setState: (state: CharacterAnimState, forceRestart?: boolean) => void;
+  update: (dt: number, motion?: ExtendedCharacterMotion) => void;
+  applyAppearance?: (appearance: CharacterAppearance) => void;
+  getWeaponTrailSegment?: (
+    outBase: THREE.Vector3,
+    outTip: THREE.Vector3,
+    hand?: 'right' | 'left',
+  ) => boolean;
   dispose: () => void;
 }
 
-function findRightHandBone(root: THREE.Object3D): THREE.Object3D | null {
-  const preferredNames = [
-    'RightHand',
-    'mixamorigRightHand',
-    'hand_r',
-    'Hand_R',
-    'Bip01_R_Hand',
-    'R_Hand',
-  ];
+function findHumanoidBoneByCandidates(root: THREE.Object3D, candidates: string[]): THREE.Object3D | null {
+  const byNorm = new Map<string, THREE.Object3D>();
+  root.traverse((obj) => {
+    const norm = obj.name
+      .toLowerCase()
+      .replace(/^mixamorig\d*:?_?/, '')
+      .replace(/[^a-z0-9]/g, '');
+    if (norm && !byNorm.has(norm)) {
+      byNorm.set(norm, obj);
+    }
+  });
+  for (const cand of candidates) {
+    const found = byNorm.get(cand);
+    if (found) return found;
+  }
+  return null;
+}
+
+function cacheGlbHumanoidTargets(root: THREE.Object3D): HumanoidChoreographyTargets {
+  return {
+    hips: findHumanoidBoneByCandidates(root, ['hips', 'pelvis']),
+    spine: findHumanoidBoneByCandidates(root, ['spine']),
+    chest: findHumanoidBoneByCandidates(root, ['spine1', 'chest']),
+    upperChest: findHumanoidBoneByCandidates(root, ['spine2', 'upperchest']),
+    neck: findHumanoidBoneByCandidates(root, ['neck']),
+    head: findHumanoidBoneByCandidates(root, ['head']),
+    rightShoulder: findHumanoidBoneByCandidates(root, ['rightshoulder', 'shoulderr']),
+    rightUpperArm: findHumanoidBoneByCandidates(root, ['rightarm', 'rightupperarm', 'upperarmr']),
+    rightLowerArm: findHumanoidBoneByCandidates(root, ['rightforearm', 'rightlowerarm', 'forearmr']),
+    rightHand: findHumanoidBoneByCandidates(root, ['righthand', 'handr']),
+    leftShoulder: findHumanoidBoneByCandidates(root, ['leftshoulder', 'shoulderl']),
+    leftUpperArm: findHumanoidBoneByCandidates(root, ['leftarm', 'leftupperarm', 'upperarml']),
+    leftLowerArm: findHumanoidBoneByCandidates(root, ['leftforearm', 'leftlowerarm', 'forearml']),
+    leftHand: findHumanoidBoneByCandidates(root, ['lefthand', 'handl']),
+  };
+}
+
+function findHandBone(root: THREE.Object3D, side: 'right' | 'left'): THREE.Object3D | null {
+  const preferredNames =
+    side === 'right'
+      ? ['RightHand', 'mixamorigRightHand', 'hand_r', 'Hand_R', 'Bip01_R_Hand', 'R_Hand']
+      : ['LeftHand', 'mixamorigLeftHand', 'hand_l', 'Hand_L', 'Bip01_L_Hand', 'L_Hand'];
+
   for (const name of preferredNames) {
     const found = root.getObjectByName(name);
     if (found) return found;
   }
 
+  const sideToken = side === 'right' ? 'right' : 'left';
+  const suffixA = side === 'right' ? '_r' : '_l';
+  const suffixB = side === 'right' ? '.r' : '.l';
+
   let fallback: THREE.Object3D | null = null;
   root.traverse((obj) => {
     if (fallback) return;
     const lower = obj.name.toLowerCase();
-    if (lower.includes('hand') && (lower.includes('right') || lower.endsWith('_r') || lower.includes('.r'))) {
+    if (lower.includes('hand') && (lower.includes(sideToken) || lower.endsWith(suffixA) || lower.includes(suffixB))) {
       fallback = obj;
     }
   });
@@ -76,24 +135,101 @@ function applySwordGlowTint(sword: THREE.Object3D) {
   });
 }
 
+function applyClassGripOffset(weapon: THREE.Object3D, classId: ClassId, isLeft: boolean, autoRigMode: boolean) {
+  if (classId === 'arcanist') {
+    weapon.position.y -= 0.72;
+  } else if (classId === 'valkyrie') {
+    weapon.position.y -= 0.75;
+  } else if (classId === 'shadowblade') {
+    weapon.position.y -= 0.09;
+    weapon.rotation.y = isLeft ? -Math.PI * 0.35 : Math.PI * 0.35;
+  } else {
+    weapon.position.y -= autoRigMode ? 0.165 : 0.14;
+    weapon.rotation.y = Math.PI * 0.45;
+  }
+}
+
+export interface AttachGlbOptions {
+  gender?: GenderId;
+  modelFormat?: CharacterModelFormat;
+  customVrmUrl?: string | null;
+  modelPath?: string;
+  weaponPath?: string;
+  classId?: ClassId;
+  appearance?: CharacterAppearance;
+}
+
 /**
- * Loads Mixamo rigged FBX (`character_idle.fbx`, `character_run.fbx`, `character_attack.fbx`)
- * or `character.glb`, plus `sword.glb`.
- * Static `character.glb` meshes without embedded skeletal clips are automatically rigged
+ * Loads `.vrm` via `@pixiv/three-vrm` (with live tinting, class weapons & accessories),
+ * or Mixamo rigged FBX / `character.glb` / `character_male.glb`, plus `sword.glb` / class weapons.
+ * Static `.glb` humanoid meshes without embedded skeletal clips are automatically rigged
  * into an articulated 16-bone SkinnedMesh at runtime via `createAutoRiggedHumanoid`.
  */
 export async function attachGlbCharacterAndWeapon(
   rigRoot: THREE.Group,
   fallbackBodyGroup: THREE.Group,
   fallbackWeaponPivot: THREE.Group,
+  opts?: AttachGlbOptions,
 ): Promise<GlbCharacterController> {
-  const [idleFbx, runFbx, attackFbx, charGltf, swordGltf, albedoTex] = await Promise.all([
-    loadFbxSafe('/models/character_idle.fbx'),
-    loadFbxSafe('/models/character_run.fbx'),
-    loadFbxSafe('/models/character_attack.fbx'),
-    loadGlbSafe('/models/character.glb'),
-    loadGlbSafe('/models/sword.glb'),
-    loadColorTextureSafe('/models/character_albedo.png', true),
+  const gender: GenderId = opts?.gender ?? 'female';
+  const classId: ClassId = opts?.classId ?? 'bladeweaver';
+  const wantVrm = opts?.modelFormat !== 'glb';
+  const vrmUrl =
+    opts?.customVrmUrl || (gender === 'male' ? '/models/character_male.vrm' : '/models/character.vrm');
+  const charGlbUrl = opts?.modelPath ?? (gender === 'male' ? '/models/character_male.glb' : '/models/character.glb');
+  const swordGlbUrl = opts?.weaponPath ?? (gender === 'male' ? '/models/sword_male.glb' : '/models/sword.glb');
+
+  const [
+    mocapIdleFbx,
+    mocapStandIdleFbx,
+    mocapRunFbx,
+    mocapAttackFbx,
+    mocapDashFbx,
+    mocapSkillFbx,
+    mocapJumpFbx,
+    swordGltfPrimary,
+    swordGltfFallback,
+  ] = await Promise.all([
+    loadFbxSafe('/models/mocap_idle.fbx'),
+    loadFbxSafe('/models/mocap_stand_idle.fbx'),
+    loadFbxSafe('/models/mocap_run.fbx'),
+    loadFbxSafe('/models/mocap_attack.fbx'),
+    loadFbxSafe('/models/mocap_dash.fbx'),
+    loadFbxSafe('/models/mocap_skill.fbx'),
+    loadFbxSafe('/models/mocap_jump.fbx'),
+    loadGlbSafe(swordGlbUrl),
+    swordGlbUrl === '/models/sword.glb' ? Promise.resolve(null) : loadGlbSafe('/models/sword.glb'),
+  ]);
+  const swordGltf = swordGltfPrimary ?? swordGltfFallback;
+
+  if (wantVrm) {
+    const vrmCtrl = await attachVrmCharacterAndWeapon(rigRoot, fallbackBodyGroup, {
+      vrmUrl,
+      mocapClips: {
+        standIdle: mocapStandIdleFbx,
+        combatIdle: mocapIdleFbx,
+        run: mocapRunFbx,
+        attack: mocapAttackFbx,
+        dash: mocapDashFbx,
+        skill: mocapSkillFbx,
+        jump: mocapJumpFbx,
+      },
+      swordGltf,
+      onApplySwordTint: applySwordGlowTint,
+      classId,
+      appearance: opts?.appearance,
+    });
+    if (vrmCtrl) {
+      return vrmCtrl;
+    }
+  }
+
+  const [idleFbx, runFbx, attackFbx, charGltf, albedoTex] = await Promise.all([
+    gender === 'female' ? loadFbxSafe('/models/character_idle.fbx') : Promise.resolve(null),
+    gender === 'female' ? loadFbxSafe('/models/character_run.fbx') : Promise.resolve(null),
+    gender === 'female' ? loadFbxSafe('/models/character_attack.fbx') : Promise.resolve(null),
+    loadGlbSafe(charGlbUrl),
+    loadColorTextureSafe(gender === 'male' ? '/models/character_male_albedo.png' : '/models/character_albedo.png', true),
   ]);
 
   let mixer: THREE.AnimationMixer | null = null;
@@ -101,14 +237,23 @@ export async function attachGlbCharacterAndWeapon(
   const actions: Partial<Record<CharacterAnimState, THREE.AnimationAction>> = {};
   let glbModel: THREE.Object3D | null = null;
   let autoRig: AutoRiggedHumanoid | null = null;
+  let mocapRetargeter: MixamoRetargeter | null = null;
   let swordPivot: THREE.Group | null = null;
+  let weaponSet: WeaponSetHandle | null = null;
+  let autoRigChoreoTargets: HumanoidChoreographyTargets | null = null;
+  let glbChoreoTargets: HumanoidChoreographyTargets | null = null;
+  const mountedWeaponPivots: THREE.Object3D[] = [];
   const glbPivot = new THREE.Group();
+  const choreoPivot = new THREE.Group();
+  choreoPivot.name = 'GlbChoreoPivot';
+  glbPivot.add(choreoPivot);
 
   if (idleFbx) {
     glbModel = SkeletonUtils.clone(idleFbx);
     applyAnimeCelShading(glbModel, undefined, albedoTex);
     normalizeModelToGround(glbModel, 1.75);
-    glbPivot.add(glbModel);
+    glbChoreoTargets = cacheGlbHumanoidTargets(glbModel);
+    choreoPivot.add(glbModel);
     rigRoot.add(glbPivot);
     fallbackBodyGroup.visible = false;
 
@@ -138,7 +283,8 @@ export async function attachGlbCharacterAndWeapon(
       glbModel = cloneGlbScene(charGltf, true);
       applyAnimeCelShading(glbModel);
       normalizeModelToGround(glbModel, 1.75);
-      glbPivot.add(glbModel);
+      glbChoreoTargets = cacheGlbHumanoidTargets(glbModel);
+      choreoPivot.add(glbModel);
       rigRoot.add(glbPivot);
       fallbackBodyGroup.visible = false;
 
@@ -163,48 +309,123 @@ export async function attachGlbCharacterAndWeapon(
       const rawClone = cloneGlbScene(charGltf, false);
       applyAnimeCelShading(rawClone);
       autoRig = createAutoRiggedHumanoid(rawClone, 1.75);
-      glbPivot.add(autoRig.root);
+      autoRigChoreoTargets = {
+        hips: autoRig.bones.hips,
+        spine: autoRig.bones.spine,
+        chest: autoRig.bones.chest,
+        head: autoRig.bones.head,
+        rightUpperArm: autoRig.bones.rightUpperArm,
+        rightLowerArm: autoRig.bones.rightForearm,
+        rightHand: autoRig.bones.rightHand,
+        leftUpperArm: autoRig.bones.leftUpperArm,
+        leftLowerArm: autoRig.bones.leftForearm,
+        leftHand: autoRig.bones.leftHand,
+      };
+      if (mocapIdleFbx) {
+        mocapRetargeter = createMixamoRetargeter(autoRig, mocapIdleFbx, {
+          standIdle: mocapStandIdleFbx,
+          run: mocapRunFbx,
+          attack: mocapAttackFbx,
+          dash: mocapDashFbx,
+          skill: mocapSkillFbx,
+          jump: mocapJumpFbx,
+        });
+      }
+      choreoPivot.add(autoRig.root);
       rigRoot.add(glbPivot);
       fallbackBodyGroup.visible = false;
     }
   }
 
-  if ((autoRig || glbModel) && swordGltf) {
-    const sword = cloneGlbScene(swordGltf, false);
-    applyAnimeCelShading(sword);
-    applySwordGlowTint(sword);
-    normalizeModelToGround(sword, 1.10);
+  if (autoRig || glbModel) {
+    weaponSet = buildClassWeaponSet(classId, swordGltf, opts?.appearance?.auraColor);
+    if (weaponSet.usesCachedSwordGlb) {
+      applySwordGlowTint(weaponSet.rightWeapon);
+    }
 
     if (autoRig) {
-      sword.position.set(0, -0.06, 0.02);
-      sword.rotation.set(Math.PI * 0.46, 0, -0.15);
-      autoRig.bones.rightHand.add(sword);
+      const rightPivot = new THREE.Group();
+      applyClassGripOffset(weaponSet.rightWeapon, classId, false, true);
+      rightPivot.add(weaponSet.rightWeapon);
+      rightPivot.position.set(0.01, -0.015, 0.015);
+      rightPivot.rotation.set(Math.PI * 0.48, 0.05, -0.14);
+      autoRig.bones.rightHand.add(rightPivot);
+      mountedWeaponPivots.push(rightPivot);
+
+      if (weaponSet.leftWeapon) {
+        const leftPivot = new THREE.Group();
+        applyClassGripOffset(weaponSet.leftWeapon, classId, true, true);
+        leftPivot.add(weaponSet.leftWeapon);
+        leftPivot.position.set(-0.01, -0.015, 0.015);
+        leftPivot.rotation.set(-Math.PI * 0.48, -0.05, 0.14);
+        autoRig.bones.leftHand.add(leftPivot);
+        mountedWeaponPivots.push(leftPivot);
+      }
     } else if (glbModel) {
-      const handBone = findRightHandBone(glbModel);
-      if (handBone) {
-        const inv = glbModel.scale.y > 0.001 ? 1 / glbModel.scale.y : 1;
-        sword.scale.multiplyScalar(inv);
-        sword.position.set(0, 0.05 * inv, 0.04 * inv);
-        sword.rotation.set(Math.PI * 0.45, 0, 0);
-        handBone.add(sword);
+      const rightHandBone = findHandBone(glbModel, 'right');
+      const inv = glbModel.scale.y > 0.001 ? 1 / glbModel.scale.y : 1;
+      if (rightHandBone) {
+        const rightPivot = new THREE.Group();
+        applyClassGripOffset(weaponSet.rightWeapon, classId, false, false);
+        rightPivot.add(weaponSet.rightWeapon);
+        rightPivot.scale.multiplyScalar(inv);
+        rightPivot.position.set(0, 0.05 * inv, 0.04 * inv);
+        rightPivot.rotation.set(Math.PI * 0.45, 0, 0);
+        rightHandBone.add(rightPivot);
+        mountedWeaponPivots.push(rightPivot);
       } else {
         swordPivot = new THREE.Group();
         swordPivot.position.set(0.42, 0.92, 0.14);
-        swordPivot.add(sword);
-        glbPivot.add(swordPivot);
+        swordPivot.add(weaponSet.rightWeapon);
+        choreoPivot.add(swordPivot);
+        mountedWeaponPivots.push(swordPivot);
+      }
+
+      if (weaponSet.leftWeapon) {
+        const leftHandBone = findHandBone(glbModel, 'left');
+        if (leftHandBone) {
+          const leftPivot = new THREE.Group();
+          applyClassGripOffset(weaponSet.leftWeapon, classId, true, false);
+          leftPivot.add(weaponSet.leftWeapon);
+          leftPivot.scale.multiplyScalar(inv);
+          leftPivot.position.set(0, 0.05 * inv, 0.04 * inv);
+          leftPivot.rotation.set(-Math.PI * 0.45, 0, 0);
+          leftHandBone.add(leftPivot);
+          mountedWeaponPivots.push(leftPivot);
+        }
       }
     }
-  } else if (!autoRig && !glbModel && swordGltf) {
-    const sword = cloneGlbScene(swordGltf, false);
-    applyAnimeCelShading(sword);
-    applySwordGlowTint(sword);
-    normalizeModelToGround(sword, 1.10);
+  } else if (!autoRig && !glbModel && swordGltf && classId === 'bladeweaver') {
+    weaponSet = buildClassWeaponSet(classId, swordGltf, opts?.appearance?.auraColor);
+    applySwordGlowTint(weaponSet.rightWeapon);
     fallbackWeaponPivot.clear();
-    fallbackWeaponPivot.add(sword);
+    fallbackWeaponPivot.add(weaponSet.rightWeapon);
+    mountedWeaponPivots.push(weaponSet.rightWeapon);
   }
 
-  const setState = (nextState: CharacterAnimState) => {
-    if (!mixer || nextState === currentState) return;
+  let buildScaleFactor = THREE.MathUtils.clamp(opts?.appearance?.buildScale || 1, 0.72, 1.38);
+  let heightScaleFactor = THREE.MathUtils.clamp(opts?.appearance?.heightScale || 1, 0.72, 1.38);
+  let internalElapsed = 0;
+
+  const applyAppearance = (appearance: CharacterAppearance) => {
+    buildScaleFactor = THREE.MathUtils.clamp(appearance.buildScale || 1, 0.72, 1.38);
+    heightScaleFactor = THREE.MathUtils.clamp(appearance.heightScale || 1, 0.72, 1.38);
+    if (autoRig || glbModel) {
+      glbPivot.scale.set(buildScaleFactor, heightScaleFactor, buildScaleFactor);
+    } else {
+      fallbackBodyGroup.scale.set(buildScaleFactor, heightScaleFactor, buildScaleFactor);
+    }
+  };
+  if (opts?.appearance) {
+    applyAppearance(opts.appearance);
+  }
+
+  const setState = (nextState: CharacterAnimState, forceRestart = false) => {
+    if (mocapRetargeter) {
+      mocapRetargeter.setState(nextState, forceRestart);
+      return;
+    }
+    if (!mixer || (!forceRestart && nextState === currentState)) return;
     const prevAction = actions[currentState];
     const nextAction = actions[nextState] ?? actions.idle;
     if (!nextAction) return;
@@ -217,17 +438,51 @@ export async function attachGlbCharacterAndWeapon(
     currentState = nextState;
   };
 
-  const update = (dt: number, motion?: GlbCharacterMotion) => {
+  const update = (dt: number, motion?: ExtendedCharacterMotion) => {
+    internalElapsed += dt;
+    const elapsed = motion?.elapsed ?? internalElapsed;
+    weaponSet?.update?.(elapsed);
+
     if (mixer) {
       mixer.update(dt);
       if (motion) {
-        glbPivot.scale.set(motion.squashX, motion.squashY, motion.squashX);
+        if (glbChoreoTargets) {
+          applyJobCombatChoreography(classId, glbChoreoTargets, choreoPivot, motion, dt);
+        }
+        glbPivot.scale.set(
+          motion.squashX * buildScaleFactor,
+          motion.squashY * heightScaleFactor,
+          motion.squashX * buildScaleFactor,
+        );
+      }
+      return;
+    }
+
+    if (mocapRetargeter) {
+      mocapRetargeter.update(dt, motion);
+      if (motion) {
+        if (autoRigChoreoTargets) {
+          applyJobCombatChoreography(classId, autoRigChoreoTargets, choreoPivot, motion, dt);
+        }
+        glbPivot.scale.set(
+          motion.squashX * buildScaleFactor,
+          motion.squashY * heightScaleFactor,
+          motion.squashX * buildScaleFactor,
+        );
       }
       return;
     }
 
     if (autoRig && motion) {
       autoRig.updatePose(dt, motion);
+      if (autoRigChoreoTargets) {
+        applyJobCombatChoreography(classId, autoRigChoreoTargets, choreoPivot, motion, dt);
+      }
+      glbPivot.scale.set(
+        motion.squashX * buildScaleFactor,
+        motion.squashY * heightScaleFactor,
+        motion.squashX * buildScaleFactor,
+      );
       return;
     }
 
@@ -239,8 +494,8 @@ export async function attachGlbCharacterAndWeapon(
     let targetRotX = 0;
     let targetRotY = 0;
     let targetRotZ = 0;
-    let targetScaleY = motion.squashY;
-    let targetScaleXZ = motion.squashX;
+    let targetScaleY = motion.squashY * heightScaleFactor;
+    let targetScaleXZ = motion.squashX * buildScaleFactor;
 
     if (!motion.grounded) {
       targetRotX = Math.max(-0.22, Math.min(0.28, -motion.verticalVel * 0.025));
@@ -251,8 +506,8 @@ export async function attachGlbCharacterAndWeapon(
       targetRotY = Math.sin(motion.gaitPhase) * 0.12;
     } else {
       targetY = Math.sin(motion.elapsed * 2.6) * 0.018;
-      targetScaleY = (1 + Math.sin(motion.elapsed * 2.6) * 0.014) * motion.squashY;
-      targetScaleXZ = (1 - Math.sin(motion.elapsed * 2.6) * 0.007) * motion.squashX;
+      targetScaleY = (1 + Math.sin(motion.elapsed * 2.6) * 0.014) * motion.squashY * heightScaleFactor;
+      targetScaleXZ = (1 - Math.sin(motion.elapsed * 2.6) * 0.007) * motion.squashX * buildScaleFactor;
       targetRotZ = Math.sin(motion.elapsed * 1.4) * 0.02;
     }
 
@@ -284,7 +539,7 @@ export async function attachGlbCharacterAndWeapon(
           dir * (-0.65 + swingT * 1.1),
         );
       } else if (motion.speed > 0.4 && motion.grounded) {
-        swordPivot.position.set(0.44, 0.90 + Math.sin(motion.gaitPhase * 2) * 0.04, 0.06);
+        swordPivot.position.set(0.44, 0.9 + Math.sin(motion.gaitPhase * 2) * 0.04, 0.06);
         swordPivot.rotation.set(-0.45 + Math.sin(motion.gaitPhase) * 0.18, 0.2, -0.45);
       } else {
         swordPivot.position.set(0.42, 0.92 + Math.sin(motion.elapsed * 2.6) * 0.025, 0.14);
@@ -298,8 +553,14 @@ export async function attachGlbCharacterAndWeapon(
     hasSkeletalAnimation: Boolean(mixer || autoRig),
     setState,
     update,
+    applyAppearance,
+    getWeaponTrailSegment: (outBase, outTip, hand = 'right') =>
+      weaponSet ? weaponSet.sampleTrailSegment(outBase, outTip, hand) : false,
     dispose: () => {
       mixer?.stopAllAction();
+      mountedWeaponPivots.forEach((p) => p.removeFromParent());
+      weaponSet?.dispose();
+      mocapRetargeter?.dispose();
       autoRig?.dispose();
       rigRoot.remove(glbPivot);
     },

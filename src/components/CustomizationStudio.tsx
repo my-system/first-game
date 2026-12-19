@@ -1,11 +1,13 @@
-import { useState } from 'react';
-import { Check, Dices, RotateCcw, Save, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Check, Dices, RotateCcw, Save, Sparkles, Swords, Trash2, Upload, X } from 'lucide-react';
 import type {
   AccessoryId,
   CharacterAppearance,
+  CharacterModelFormat,
   CharacterProfile,
   ClassId,
   EyeStyleId,
+  GenderId,
   HairStyleId,
   OutfitStyleId,
 } from '../types/game';
@@ -14,12 +16,15 @@ import {
   computeCharacterStats,
   validateCharacterName,
 } from '../game/combatMath';
+import { validateCustomVrmFile } from '../game/vrmCharacterRig';
 import { ClassCrestIcon } from './GameIcons';
 
 interface CustomizationStudioProps {
   initialProfile: CharacterProfile;
   guildLevel: number;
   isCloudSignedIn: boolean;
+  customVrmNames?: Partial<Record<GenderId, string>>;
+  onUploadCustomVrm?: (gender: GenderId, file: File | null) => void;
   onLivePreviewChange: (draft: CharacterProfile) => void;
   onCameraModeChange?: (mode: 'full' | 'closeup') => void;
   onSaveAndPlay: (saved: CharacterProfile) => Promise<void> | void;
@@ -70,6 +75,8 @@ export function CustomizationStudio({
   initialProfile,
   guildLevel,
   isCloudSignedIn,
+  customVrmNames,
+  onUploadCustomVrm,
   onLivePreviewChange,
   onCameraModeChange,
   onSaveAndPlay,
@@ -82,7 +89,9 @@ export function CustomizationStudio({
   const [tab, setTab] = useState<'identity' | 'face' | 'outfit'>('identity');
   const [camMode, setCamMode] = useState<'full' | 'closeup'>('full');
   const [nameError, setNameError] = useState<string | null>(null);
+  const [vrmError, setVrmError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const vrmInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectCamMode = (mode: 'full' | 'closeup') => {
     setCamMode(mode);
@@ -104,6 +113,16 @@ export function CustomizationStudio({
     }));
   };
 
+  const updateTintColor = (
+    key: 'hairColor' | 'hairHighlight' | 'eyeColor' | 'primaryColor' | 'secondaryColor',
+    color: string,
+  ) => {
+    updateDraft((prev) => ({
+      ...prev,
+      appearance: { ...prev.appearance, [key]: color, vrmTintEnabled: true },
+    }));
+  };
+
   const randomize = () => {
     const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
     const classes: ClassId[] = ['bladeweaver', 'arcanist', 'valkyrie', 'shadowblade'];
@@ -111,6 +130,9 @@ export function CustomizationStudio({
       ...prev,
       classId: pick(classes),
       appearance: {
+        gender: prev.appearance.gender ?? 'female',
+        modelFormat: prev.appearance.modelFormat ?? 'vrm',
+        vrmTintEnabled: true,
         hairStyle: pick(HAIR_STYLES).id,
         hairColor: pick(HAIR_COLORS),
         hairHighlight: pick(HIGHLIGHT_COLORS),
@@ -146,6 +168,26 @@ export function CustomizationStudio({
 
   const cls = CLASS_DEFINITIONS[draft.classId];
   const stats = computeCharacterStats(draft.classId, draft.level, guildLevel);
+
+  const activeGender: GenderId = draft.appearance.gender ?? 'female';
+  const activeModelFormat: CharacterModelFormat = draft.appearance.modelFormat ?? 'vrm';
+  const activeCustomVrmName = customVrmNames?.[activeGender];
+
+  const handleVrmFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const check = await validateCustomVrmFile(file);
+    if (!check.valid) {
+      setVrmError(check.reason);
+      return;
+    }
+    setVrmError(null);
+    onUploadCustomVrm?.(activeGender, file);
+    if (activeModelFormat !== 'vrm') {
+      updateAppearance('modelFormat', 'vrm');
+    }
+  };
 
   return (
     <div
@@ -255,6 +297,21 @@ export function CustomizationStudio({
           ))}
         </div>
 
+        {/* Live VRM Tint Reset Bar */}
+        {activeModelFormat === 'vrm' && draft.appearance.vrmTintEnabled ? (
+          <div className="px-5 py-2 border-b border-[#d4af72]/20 bg-[#0d1930] flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#cbd5e1] truncate">Pewarnaan kustom VRM aktif</span>
+            <button
+              type="button"
+              onClick={() => updateAppearance('vrmTintEnabled', false)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#16233b] hover:bg-[#1f3152] border border-[#d4af72]/45 text-[11px] font-semibold text-[#e8c584] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset Warna Asli VRM
+            </button>
+          </div>
+        ) : null}
+
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto anime-scroll p-5 space-y-5">
           {tab === 'identity' && (
@@ -278,6 +335,104 @@ export function CustomizationStudio({
                 {nameError && <p className="mt-1.5 text-xs text-[#fb7185]">{nameError}</p>}
               </div>
 
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#d4af72]">Model Karakter 3D</p>
+                  <div className="inline-flex rounded-md bg-[#090f1d] border border-white/10 p-0.5">
+                    {[
+                      { id: 'vrm' as const, label: 'Anime VRM HD' },
+                      { id: 'glb' as const, label: 'Colab 3D (.glb)' },
+                    ].map((fmt) => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        onClick={() => updateAppearance('modelFormat', fmt.id)}
+                        className={`px-2 py-1 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                          activeModelFormat === fmt.id
+                            ? 'bg-[#d4af72] text-[#0b1220]'
+                            : 'text-[#94a3b8] hover:text-white'
+                        }`}
+                      >
+                        {fmt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    {
+                      id: 'female' as const,
+                      label: activeModelFormat === 'vrm' ? 'Heroine (Wanita)' : 'Astral Heroine (Wanita)',
+                      sub:
+                        activeModelFormat === 'vrm'
+                          ? customVrmNames?.female || 'character.vrm'
+                          : 'character.glb',
+                    },
+                    {
+                      id: 'male' as const,
+                      label: activeModelFormat === 'vrm' ? 'Hero (Pria)' : 'Stormblade Hero (Pria)',
+                      sub:
+                        activeModelFormat === 'vrm'
+                          ? customVrmNames?.male || 'character_male.vrm'
+                          : 'character_male.glb',
+                    },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateAppearance('gender', opt.id)}
+                      className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                        activeGender === opt.id
+                          ? 'bg-[#1a2b49] border-[#d4af72] text-white'
+                          : 'bg-[#101a2e] border-white/10 text-[#b5c4d8] hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold truncate">{opt.label}</div>
+                      <div className="text-[10px] text-[#94a3b8] mt-0.5 truncate">{opt.sub}</div>
+                    </button>
+                  ))}
+                </div>
+                {onUploadCustomVrm && (
+                  <div className="p-2.5 rounded-lg bg-[#0b1324] border border-white/10 space-y-1.5">
+                    <input
+                      ref={vrmInputRef}
+                      type="file"
+                      accept=".vrm"
+                      onChange={handleVrmFileChange}
+                      className="hidden"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => vrmInputRef.current?.click()}
+                        className="flex-1 py-1.5 px-2.5 rounded-md bg-[#16233b] hover:bg-[#1f3152] border border-[#38bdf8]/35 text-[11px] font-semibold text-[#e0f2fe] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#38bdf8]" />
+                        Unggah .vrm Kustom (VRoid Studio)
+                      </button>
+                      {activeCustomVrmName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVrmError(null);
+                            onUploadCustomVrm(activeGender, null);
+                          }}
+                          title="Reset ke model bawaan"
+                          aria-label="Reset model VRM kustom"
+                          className="p-1.5 rounded-md bg-[#2a1520] hover:bg-[#3f1d2e] border border-rose-500/35 text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {vrmError && <p className="text-[11px] text-[#fb7185]">{vrmError}</p>}
+                    <p className="text-[10px] text-[#94a3b8] leading-snug">
+                      Bawa karakter .vrm buatanmu sendiri dari VRoid Studio / VRoid Hub — langsung mendukung animasi & pedang.
+                    </p>
+                  </div>
+                )}
+              </div>
+
               <div>
                 <p className="text-xs font-semibold text-[#d4af72] mb-2">Pilih Kelas Pertarungan</p>
                 <div className="grid grid-cols-2 gap-2.5">
@@ -288,6 +443,7 @@ export function CustomizationStudio({
                       <button
                         key={cid}
                         type="button"
+                        title={`${c.name} (${c.jobBadge}) · ${c.weaponName} · Pasif ${c.passiveTitle}: ${c.passiveSummary}`}
                         onClick={() =>
                           updateDraft((prev) => ({
                             ...prev,
@@ -297,21 +453,99 @@ export function CustomizationStudio({
                         }
                         className={`text-left p-3 rounded-lg border transition-all cursor-pointer ${
                           active
-                            ? 'bg-[#192844] border-[#d4af72]'
+                            ? 'bg-[#192844] border-[#d4af72] shadow-[0_0_16px_rgba(212,175,114,0.16)]'
                             : 'bg-[#111b30] border-white/10 hover:border-white/25'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <ClassCrestIcon classId={cid} className="w-5 h-5" />
-                          {active && <Check className="w-4 h-4 text-[#d4af72]" />}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <ClassCrestIcon classId={cid} className="w-5 h-5 shrink-0" />
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[9px] font-display font-bold border truncate"
+                              style={{
+                                color: c.accentColor,
+                                borderColor: `${c.accentColor}55`,
+                                backgroundColor: `${c.accentColor}18`,
+                              }}
+                            >
+                              {c.jobBadge}
+                            </span>
+                          </div>
+                          {active ? <Check className="w-4 h-4 text-[#d4af72] shrink-0" /> : null}
                         </div>
-                        <div className="mt-2 font-display font-bold text-sm text-white">{c.name}</div>
-                        <div className="text-[11px] text-[#9fb2cc]">{c.weaponName}</div>
+                        <div className="mt-2 font-display font-bold text-sm text-white leading-tight">
+                          {c.name}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#cbd5e1] flex items-center gap-1 truncate">
+                          <Swords className="w-3 h-3 text-[#9fb2cc] shrink-0" />
+                          <span className="truncate">{c.weaponName}</span>
+                        </div>
+                        <div
+                          className="mt-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#090f1d]/90 border border-white/10 text-[10px] text-[#e8c584] max-w-full"
+                          title={`Pasif Unik: ${c.passiveTitle} — ${c.passiveSummary}`}
+                        >
+                          <Sparkles className="w-2.5 h-2.5 text-[#d4af72] shrink-0" />
+                          <span className="truncate">{c.passiveTitle}</span>
+                        </div>
                       </button>
                     );
                   })}
                 </div>
                 <p className="mt-3 text-xs text-[#cbd5e1] leading-relaxed">{cls.description}</p>
+
+                {/* Compact Pasif Unik + 3 Skill Kelas Preview Card */}
+                <div className="mt-3 p-3 rounded-lg bg-[#0a101e] border border-[#d4af72]/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[9px] font-display font-bold border shrink-0"
+                        style={{
+                          color: cls.accentColor,
+                          borderColor: `${cls.accentColor}55`,
+                          backgroundColor: `${cls.accentColor}18`,
+                        }}
+                      >
+                        {cls.jobBadge}
+                      </span>
+                      <span className="text-xs font-display font-bold text-white truncate">
+                        Pasif Unik + 3 Skill Kelas
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-semibold text-[#e8c584] whitespace-nowrap shrink-0">
+                      {cls.weaponName}
+                    </span>
+                  </div>
+
+                  <div className="p-2 rounded-md bg-[#101a2e]/90 border border-white/8">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#fde68a]">
+                      <Sparkles className="w-3 h-3 text-[#d4af72] shrink-0" />
+                      <span>{cls.passiveTitle}</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#cbd5e1] leading-snug">{cls.passiveSummary}</p>
+                  </div>
+
+                  <div className="space-y-1.5 pt-0.5">
+                    {cls.skills.map((sk) => (
+                      <div
+                        key={sk.id}
+                        className="flex items-center justify-between gap-2 text-xs py-1 border-b border-white/5 last:border-0 last:pb-0"
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: sk.vfxColor }}
+                          />
+                          <span className="font-mono-num text-[#e8c584] shrink-0">[{sk.keyLabel}]</span>
+                          <span className="font-semibold text-white truncate">{sk.name}</span>
+                          <span className="text-[#9fb2cc] truncate">· {sk.roleClue}</span>
+                        </div>
+                        <span className="font-mono-num text-[#38bdf8] whitespace-nowrap shrink-0">
+                          {sk.mpCost} MP
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {/* Computed Stats Preview */}
@@ -332,24 +566,6 @@ export function CustomizationStudio({
                     </div>
                   ))}
                 </div>
-              </div>
-
-              {/* Active Class Skills Preview */}
-              <div className="pt-3 border-t border-white/10 space-y-2">
-                <p className="text-xs font-semibold text-[#d4af72]">Skill Aktif {cls.name}</p>
-                {cls.skills.map((sk) => (
-                  <div
-                    key={sk.id}
-                    className="flex items-center justify-between text-xs py-1.5 border-b border-white/5 last:border-0"
-                  >
-                    <div>
-                      <span className="font-mono-num text-[#e8c584] mr-2">[{sk.keyLabel}]</span>
-                      <span className="font-semibold text-white">{sk.name}</span>
-                      <span className="text-[#94a3b8] ml-1.5">· {sk.roleClue}</span>
-                    </div>
-                    <span className="font-mono-num text-[#38bdf8] whitespace-nowrap">{sk.mpCost} MP</span>
-                  </div>
-                ))}
               </div>
             </>
           )}
@@ -380,13 +596,13 @@ export function CustomizationStudio({
                 label="Warna Rambut Utama"
                 colors={HAIR_COLORS}
                 selected={draft.appearance.hairColor}
-                onSelect={(c) => updateAppearance('hairColor', c)}
+                onSelect={(c) => updateTintColor('hairColor', c)}
               />
               <SwatchRow
                 label="Warna Highlight Rambut"
                 colors={HIGHLIGHT_COLORS}
                 selected={draft.appearance.hairHighlight}
-                onSelect={(c) => updateAppearance('hairHighlight', c)}
+                onSelect={(c) => updateTintColor('hairHighlight', c)}
               />
 
               <div>
@@ -413,7 +629,7 @@ export function CustomizationStudio({
                 label="Warna Mata"
                 colors={EYE_COLORS}
                 selected={draft.appearance.eyeColor}
-                onSelect={(c) => updateAppearance('eyeColor', c)}
+                onSelect={(c) => updateTintColor('eyeColor', c)}
               />
               <SwatchRow
                 label="Warna Kulit"
@@ -450,13 +666,13 @@ export function CustomizationStudio({
                 label="Warna Utama Kostum"
                 colors={OUTFIT_PRIMARY}
                 selected={draft.appearance.primaryColor}
-                onSelect={(c) => updateAppearance('primaryColor', c)}
+                onSelect={(c) => updateTintColor('primaryColor', c)}
               />
               <SwatchRow
                 label="Warna Aksen & Trim"
                 colors={OUTFIT_SECONDARY}
                 selected={draft.appearance.secondaryColor}
-                onSelect={(c) => updateAppearance('secondaryColor', c)}
+                onSelect={(c) => updateTintColor('secondaryColor', c)}
               />
 
               <div>

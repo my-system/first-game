@@ -1,9 +1,22 @@
-import { Home, Play, RotateCcw, SlidersHorizontal, Trophy } from 'lucide-react';
-import type { GraphicsQuality, RunOutcomeSnapshot } from '../types/game';
+import { Compass, Ghost, Home, Play, RotateCcw, SlidersHorizontal, Swords, Trophy } from 'lucide-react';
+import {
+  DEFAULT_CHARACTER,
+  type CharacterProfile,
+  type GraphicsQuality,
+  type RunOutcomeSnapshot,
+} from '../types/game';
+import {
+  computeCharacterStats,
+  computeEchoRelicBonuses,
+  ECHO_DEFINITIONS,
+  WAYPOINT_DEFINITIONS,
+} from '../game/combatMath';
 
 interface StatusModalProps {
   mode: 'paused' | 'gameover';
   outcome: RunOutcomeSnapshot | null;
+  character?: CharacterProfile;
+  guildLevel?: number;
   level: number;
   enemiesDefeated: number;
   gold: number;
@@ -23,6 +36,8 @@ const QUALITY_OPTIONS: { id: GraphicsQuality; label: string; hint: string }[] = 
 export function StatusModal({
   mode,
   outcome,
+  character = DEFAULT_CHARACTER,
+  guildLevel = 0,
   level,
   enemiesDefeated,
   gold,
@@ -33,6 +48,21 @@ export function StatusModal({
   onReturnTitle,
 }: StatusModalProps) {
   const isVictory = mode === 'gameover' && Boolean(outcome?.victory);
+  const equippedEchoId = character.equippedEchoId ?? 'wolf';
+  const equippedEchoLvl = character.echoRelics?.[equippedEchoId] ?? 1;
+  const echoBonus = computeEchoRelicBonuses(equippedEchoId, equippedEchoLvl);
+  const echoDef = ECHO_DEFINITIONS[echoBonus.echoId];
+  const effectiveLevel = outcome ? outcome.levelReached : level;
+  const stats = computeCharacterStats(
+    character.classId,
+    effectiveLevel,
+    guildLevel,
+    character.weaponLevel || 1,
+    character.armorLevel || 1,
+    echoBonus,
+  );
+  const unlockedWaypointsCount = new Set(['wp_sanctuary', ...(character.unlockedWaypoints ?? [])]).size;
+  const bestAbyssRank = character.bestAbyssRank ?? '-';
 
   return (
     <div
@@ -63,7 +93,7 @@ export function StatusModal({
           <div className="p-3 rounded-lg bg-[#090f1d] border border-white/10">
             <div className="text-[10px] text-[#94a3b8]">LEVEL</div>
             <div className="font-mono-num text-lg font-bold text-[#e8c584]">
-              {outcome ? outcome.levelReached : level}
+              {effectiveLevel}
             </div>
           </div>
           <div className="p-3 rounded-lg bg-[#090f1d] border border-white/10">
@@ -78,6 +108,48 @@ export function StatusModal({
             </div>
             <div className="font-mono-num text-lg font-bold text-[#38bdf8]">
               {mode === 'gameover' ? outcome?.bossDamageDealt ?? 0 : `${gold}G`}
+            </div>
+          </div>
+        </div>
+
+        {/* Combat Power (including Echo Relic Mastery) & Exploration Summary Badges */}
+        <div className="mt-3 p-3 rounded-lg bg-[#090f1d] border border-white/10 space-y-2.5 text-left">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[#94a3b8] inline-flex items-center gap-1.5 font-medium">
+              <Swords className="w-3.5 h-3.5 text-[#fbbf24]" />
+              Atribut Tempur (Echo Mastery)
+            </span>
+            <span className="font-mono-num font-bold text-white">
+              ATK {stats.atk} · CRIT {Math.round(stats.critChance * 100)}%
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/8 text-center">
+            <div className="px-2 py-1.5 rounded bg-[#0e182e] border border-[#38bdf8]/25">
+              <div className="text-[9px] text-[#94a3b8] inline-flex items-center justify-center gap-1">
+                <Compass className="w-2.5 h-2.5 text-[#38bdf8]" />
+                WAYPOINT
+              </div>
+              <div className="font-mono-num text-xs font-bold text-[#7dd3fc]">
+                {unlockedWaypointsCount} / {WAYPOINT_DEFINITIONS.length}
+              </div>
+            </div>
+            <div className="px-2 py-1.5 rounded bg-[#0e182e] border border-[#c084fc]/25">
+              <div className="text-[9px] text-[#94a3b8] inline-flex items-center justify-center gap-1">
+                <Ghost className="w-2.5 h-2.5 text-[#c084fc]" />
+                ECHO RELIC
+              </div>
+              <div className="font-mono-num text-xs font-bold text-[#e9d5ff] truncate">
+                {echoDef.shortName} Lv.{echoBonus.level}
+              </div>
+            </div>
+            <div className="px-2 py-1.5 rounded bg-[#0e182e] border border-[#fde047]/25">
+              <div className="text-[9px] text-[#94a3b8] inline-flex items-center justify-center gap-1">
+                <Trophy className="w-2.5 h-2.5 text-[#fde047]" />
+                ABYSS RANK
+              </div>
+              <div className="font-display text-xs font-black text-[#fde047]">
+                {bestAbyssRank}
+              </div>
             </div>
           </div>
         </div>

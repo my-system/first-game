@@ -45,11 +45,15 @@ service cloud.firestore {
           'accessory', 'auraColor', 'heightScale', 'buildScale'
         ])
         && app.keys().hasOnly([
+          'gender', 'modelFormat', 'vrmTintEnabled',
           'hairStyle', 'hairColor', 'hairHighlight',
           'eyeStyle', 'eyeColor', 'skinTone',
           'outfitStyle', 'primaryColor', 'secondaryColor',
           'accessory', 'auraColor', 'heightScale', 'buildScale'
         ])
+        && (!('gender' in app) || (app.gender is string && app.gender in ['female', 'male']))
+        && (!('modelFormat' in app) || (app.modelFormat is string && app.modelFormat in ['vrm', 'glb']))
+        && (!('vrmTintEnabled' in app) || app.vrmTintEnabled is bool)
         && app.hairStyle is string && app.hairStyle in ['spiky', 'flowing', 'twintails', 'ponytail', 'bob', 'crest']
         && isValidHexColor(app.hairColor)
         && isValidHexColor(app.hairHighlight)
@@ -65,6 +69,16 @@ service cloud.firestore {
         && app.buildScale is number && app.buildScale >= 0.85 && app.buildScale <= 1.2;
     }
 
+    function isValidEchoRelics(relics) {
+      return relics is map
+        && relics.size() <= 8
+        && relics.keys().hasOnly(['wolf', 'sentinel', 'golem', 'boss'])
+        && (!('wolf' in relics) || (relics.wolf is int && relics.wolf >= 1 && relics.wolf <= 5))
+        && (!('sentinel' in relics) || (relics.sentinel is int && relics.sentinel >= 1 && relics.sentinel <= 5))
+        && (!('golem' in relics) || (relics.golem is int && relics.golem >= 1 && relics.golem <= 5))
+        && (!('boss' in relics) || (relics.boss is int && relics.boss >= 1 && relics.boss <= 5));
+    }
+
     function isValidCharacter(data) {
       return data.keys().hasAll([
           'ownerId', 'name', 'classId', 'level', 'xp', 'gold',
@@ -72,7 +86,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'classId', 'level', 'xp', 'gold',
-          'bossKills', 'guildId', 'appearance', 'createdAt', 'updatedAt'
+          'bossKills', 'guildId', 'appearance', 'createdAt', 'updatedAt',
+          'weaponLevel', 'armorLevel', 'chestsOpened', 'unlockedWaypoints',
+          'echoRelics', 'equippedEchoId', 'bestAbyssRank', 'abyssClears'
         ])
         && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 24 && data.name.matches('^[a-zA-Z0-9 _\\-]+$')
@@ -84,7 +100,15 @@ service cloud.firestore {
         && data.guildId is string && data.guildId.size() <= 128 && (data.guildId == '' || isValidId(data.guildId))
         && isValidAppearance(data.appearance)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('weaponLevel' in data) || (data.weaponLevel is int && data.weaponLevel >= 1 && data.weaponLevel <= 20))
+        && (!('armorLevel' in data) || (data.armorLevel is int && data.armorLevel >= 1 && data.armorLevel <= 20))
+        && (!('chestsOpened' in data) || (data.chestsOpened is list && data.chestsOpened.size() <= 64))
+        && (!('unlockedWaypoints' in data) || (data.unlockedWaypoints is list && data.unlockedWaypoints.size() <= 16))
+        && (!('echoRelics' in data) || isValidEchoRelics(data.echoRelics))
+        && (!('equippedEchoId' in data) || (data.equippedEchoId is string && data.equippedEchoId in ['wolf', 'sentinel', 'golem', 'boss']))
+        && (!('bestAbyssRank' in data) || (data.bestAbyssRank is string && data.bestAbyssRank in ['C', 'B', 'A', 'S', 'SSS']))
+        && (!('abyssClears' in data) || (data.abyssClears is int && data.abyssClears >= 0 && data.abyssClears <= 999999));
     }
 
     function isValidGuild(data) {
@@ -174,7 +198,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'classId', 'level', 'xp', 'gold', 'bossKills', 'guildId', 'appearance', 'updatedAt'
+          'name', 'classId', 'level', 'xp', 'gold', 'bossKills', 'guildId', 'appearance', 'updatedAt',
+          'weaponLevel', 'armorLevel', 'chestsOpened', 'unlockedWaypoints',
+          'echoRelics', 'equippedEchoId', 'bestAbyssRank', 'abyssClears'
         ]);
 
       allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;

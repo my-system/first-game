@@ -1,7 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { AetheriaEngine, type RemoteLabelProjection } from './game/AetheriaEngine';
-import { applyGuildXp, applyXpGain, computeCharacterStats, computeForgeCost } from './game/combatMath';
+import {
+  ABYSS_RANK_ORDER,
+  applyGuildXp,
+  applyXpGain,
+  computeCharacterStats,
+  computeEchoRelicBonuses,
+  computeForgeCost,
+  ECHO_DEFINITIONS,
+  sanitizeAppearance,
+  WAYPOINT_DEFINITIONS,
+} from './game/combatMath';
 import { soundEngine } from './game/soundEngine';
 import {
   contributeGuildExpInCloud,
@@ -25,10 +35,14 @@ import {
   type ActiveOverlay,
   type CharacterProfile,
   type ChatMessage,
+  type CoopRallyPing,
+  type EchoId,
+  type EchoRelicProgress,
   type EmblemIconId,
   type EnemyBarProjection,
   type FloatingDamage,
   type GamePhase,
+  type GenderId,
   type GraphicsQuality,
   type GuildInfo,
   type GuildMember,
@@ -38,18 +52,56 @@ import {
   type RunOutcomeSnapshot,
   type WorldBossSyncState,
 } from './types/game';
+import {
+  isDocumentFullscreen,
+  isForcedCssLandscapeActive,
+  isMobileOrTouchDevice,
+  requestMobileLandscapeFullscreen,
+  syncRootLandscapeClass,
+  toggleFullscreenLandscape,
+} from './utils/mobileLandscape';
 import { TitleScreen } from './components/TitleScreen';
-import { CustomizationStudio } from './components/CustomizationStudio';
 import { GameHud } from './components/GameHud';
-import { GuildModal } from './components/GuildModal';
-import { CoopModal } from './components/CoopModal';
-import { ForgeModal } from './components/ForgeModal';
-import { StatusModal } from './components/StatusModal';
+import { MobileTouchControls } from './components/MobileTouchControls';
+
+const CustomizationStudio = lazy(() =>
+  import('./components/CustomizationStudio').then((m) => ({ default: m.CustomizationStudio })),
+);
+const GuildModal = lazy(() =>
+  import('./components/GuildModal').then((m) => ({ default: m.GuildModal })),
+);
+const CoopModal = lazy(() =>
+  import('./components/CoopModal').then((m) => ({ default: m.CoopModal })),
+);
+const ForgeModal = lazy(() =>
+  import('./components/ForgeModal').then((m) => ({ default: m.ForgeModal })),
+);
+const AbyssalTrialModal = lazy(() =>
+  import('./components/AbyssalTrialModal').then((m) => ({ default: m.AbyssalTrialModal })),
+);
+const StatusModal = lazy(() =>
+  import('./components/StatusModal').then((m) => ({ default: m.StatusModal })),
+);
 
 const STORAGE_CHAR_KEY = 'aetheria_character_v1';
 const STORAGE_GUILD_KEY = 'aetheria_local_guild_v1';
 const STORAGE_GUILD_MSGS_KEY = 'aetheria_local_guild_msgs_v1';
 const STORAGE_QUALITY_KEY = 'aetheria_graphics_quality_v1';
+
+interface NavigatorWithMemory extends Navigator {
+  deviceMemory?: number;
+}
+
+function getInitialRoomCode(): string {
+  if (typeof window === 'undefined') return 'AETHERIA-1';
+  const raw = new URLSearchParams(window.location.search).get('room') || '';
+  const sanitized = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 12);
+  return sanitized || 'AETHERIA-1';
+}
 
 function loadInitialQuality(): GraphicsQuality {
   try {
@@ -57,6 +109,16 @@ function loadInitialQuality(): GraphicsQuality {
     if (raw === 'low' || raw === 'medium' || raw === 'high') return raw;
   } catch {
     // ignore
+  }
+  if (isMobileOrTouchDevice()) {
+    const mem =
+      typeof navigator !== 'undefined'
+        ? (navigator as NavigatorWithMemory).deviceMemory
+        : undefined;
+    if (typeof mem === 'number' && mem <= 4) {
+      return 'low';
+    }
+    return 'medium';
   }
   return 'medium';
 }
@@ -106,18 +168,54 @@ const SEEDED_GUEST_GUILDS: GuildInfo[] = [
   },
 ];
 
+function hydrateCharacterDefaults(raw: Partial<CharacterProfile> | null | undefined): CharacterProfile {
+  const base = raw ?? {};
+  const unlockedWaypoints = Array.from(
+    new Set([
+      'wp_sanctuary',
+      ...(Array.isArray(base.unlockedWaypoints) ? base.unlockedWaypoints.filter((id) => typeof id === 'string') : []),
+    ]),
+  );
+  const rawRelics = base.echoRelics && typeof base.echoRelics === 'object' ? base.echoRelics : {};
+  const echoRelics: EchoRelicProgress = { wolf: 1 };
+  for (const [k, v] of Object.entries(rawRelics)) {
+    if (k in ECHO_DEFINITIONS && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      const id = k as EchoId;
+      echoRelics[id] = Math.max(echoRelics[id] ?? 0, Math.min(5, Math.floor(v)));
+    }
+  }
+  const equippedCandidate = base.equippedEchoId;
+  const equippedEchoId: EchoId =
+    equippedCandidate && equippedCandidate in ECHO_DEFINITIONS && (echoRelics[equippedCandidate] ?? 0) > 0
+      ? equippedCandidate
+      : 'wolf';
+  const abyssClears =
+    typeof base.abyssClears === 'number' && Number.isFinite(base.abyssClears) && base.abyssClears >= 0
+      ? Math.floor(base.abyssClears)
+      : 0;
+  const bestAbyssRank =
+    base.bestAbyssRank && base.bestAbyssRank in ABYSS_RANK_ORDER ? base.bestAbyssRank : undefined;
+
+  return {
+    ...DEFAULT_CHARACTER,
+    ...base,
+    unlockedWaypoints,
+    echoRelics,
+    equippedEchoId,
+    abyssClears,
+    bestAbyssRank,
+    appearance: sanitizeAppearance({ ...DEFAULT_CHARACTER.appearance, ...(base.appearance || {}) }),
+  };
+}
+
 function loadInitialCharacter(): CharacterProfile {
   try {
     const raw = localStorage.getItem(STORAGE_CHAR_KEY);
-    if (!raw) return DEFAULT_CHARACTER;
-    const parsed = JSON.parse(raw) as CharacterProfile;
-    return {
-      ...DEFAULT_CHARACTER,
-      ...parsed,
-      appearance: { ...DEFAULT_CHARACTER.appearance, ...(parsed.appearance || {}) },
-    };
+    if (!raw) return hydrateCharacterDefaults(DEFAULT_CHARACTER);
+    const parsed = JSON.parse(raw) as Partial<CharacterProfile>;
+    return hydrateCharacterDefaults(parsed);
   } catch {
-    return DEFAULT_CHARACTER;
+    return hydrateCharacterDefaults(DEFAULT_CHARACTER);
   }
 }
 
@@ -157,14 +255,28 @@ const INITIAL_HUD: HudSnapshot = {
   playerZ: 4,
   playerYaw: Math.PI,
   enemiesDefeated: 0,
+  difficulty: 'hard',
+  potionCooldown: 0,
   bossNear: false,
-  bossHp: 1800,
-  bossMaxHp: 1800,
-  bossStagger: 320,
-  bossMaxStagger: 320,
+  bossName: 'Aether Wyrm Ignis',
+  bossTitle: 'World Boss · Kawah Naga',
+  bossHp: 3200,
+  bossMaxHp: 3200,
+  bossStagger: 520,
+  bossMaxStagger: 520,
   bossPhase: 1,
   bossAlive: true,
   bossRespawnIn: 0,
+  bossShieldActive: false,
+  aegisShieldActive: false,
+  bossUnparryableWarning: false,
+  bossArenaLocked: false,
+  bossArenaName: '',
+  bossDelayedWarning: false,
+  healChannelProgress: 0,
+  staminaExhausted: false,
+  swapLocked: false,
+  debuffs: [],
   targetName: '',
   targetHp: 0,
   targetMaxHp: 0,
@@ -178,6 +290,25 @@ const INITIAL_HUD: HudSnapshot = {
   activeQuestTarget: 4,
   activeQuestStage: 1,
   companionActive: false,
+  activeElement: 'aero',
+  equippedEchoLevel: 1,
+  unlockedWaypoints: ['wp_sanctuary'],
+  bossObelisksRemaining: 0,
+  bossCataclysmTimer: 0,
+  abyssTrial: {
+    active: false,
+    wave: 0,
+    totalWaves: 3,
+    remainingSeconds: 180,
+    timeLimitSeconds: 180,
+    enemiesRemaining: 0,
+    lastRank: null,
+  },
+  lastReactionLabel: '',
+  zoneDanger: 'Zona Aman · Lv.1–3',
+  fps: 60,
+  coopNearbyAllies: 0,
+  coopAtkBonusPct: 0,
 };
 
 export default function App() {
@@ -197,6 +328,12 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(loadInitialQuality);
+  const [customVrmNames, setCustomVrmNames] = useState<Partial<Record<GenderId, string>>>({});
+
+  // Mobile Auto-Landscape & Fullscreen state
+  const [isMobileUi, setIsMobileUi] = useState<boolean>(() => isMobileOrTouchDevice());
+  const [, setForcedLandscape] = useState<boolean>(() => isForcedCssLandscapeActive());
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => isDocumentFullscreen());
 
   // Firebase Auth & Guild state
   const [user, setUser] = useState<User | null>(null);
@@ -220,9 +357,11 @@ export default function App() {
   });
   const [directoryGuilds, setDirectoryGuilds] = useState<GuildInfo[]>(SEEDED_GUEST_GUILDS);
 
-  // Multiplayer WebSocket state
+  // Multiplayer WebSocket & Co-op 2.0 state
   const [wsConnected, setWsConnected] = useState(false);
-  const [roomCode, setRoomCode] = useState('AETHERIA-1');
+  const [roomCode, setRoomCode] = useState<string>(getInitialRoomCode);
+  const [pingMs, setPingMs] = useState<number>(0);
+  const [activeRallyPing, setActiveRallyPing] = useState<CoopRallyPing | null>(null);
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerState[]>([]);
   const [bossState, setBossState] = useState<WorldBossSyncState | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -232,23 +371,73 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<AetheriaEngine | null>(null);
   const mpRef = useRef<MultiplayerClient | null>(null);
+  const rallyTimerRef = useRef<number | null>(null);
+  const prevForcedLandscapeRef = useRef<boolean>(isForcedCssLandscapeActive());
   const characterRef = useRef(character);
   const guildRef = useRef(currentGuild);
   const userRef = useRef(user);
   const phaseRef = useRef(phase);
   const overlayRef = useRef(overlay);
+  const hudRef = useRef(hud);
 
   characterRef.current = character;
   guildRef.current = currentGuild;
   userRef.current = user;
   phaseRef.current = phase;
   overlayRef.current = overlay;
+  hudRef.current = hud;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
     }, 3200);
+  }, []);
+
+  // Auto-Landscape CSS Root Synchronization & Fullscreen Lifecycle
+  useEffect(() => {
+    const syncViewportState = () => {
+      const nextForced = syncRootLandscapeClass();
+      setForcedLandscape(nextForced);
+      setIsMobileUi(isMobileOrTouchDevice());
+      setIsFullscreen(isDocumentFullscreen());
+
+      if (prevForcedLandscapeRef.current !== nextForced) {
+        prevForcedLandscapeRef.current = nextForced;
+        window.dispatchEvent(new Event('resize'));
+      }
+    };
+
+    const handleOrientationFlip = () => {
+      syncViewportState();
+      window.requestAnimationFrame(() => {
+        syncRootLandscapeClass();
+        window.dispatchEvent(new Event('resize'));
+      });
+    };
+
+    syncViewportState();
+
+    window.addEventListener('resize', syncViewportState);
+    window.addEventListener('orientationchange', handleOrientationFlip);
+    document.addEventListener('fullscreenchange', syncViewportState);
+    document.addEventListener('webkitfullscreenchange', syncViewportState);
+
+    return () => {
+      window.removeEventListener('resize', syncViewportState);
+      window.removeEventListener('orientationchange', handleOrientationFlip);
+      document.removeEventListener('fullscreenchange', syncViewportState);
+      document.removeEventListener('webkitfullscreenchange', syncViewportState);
+    };
+  }, []);
+
+  // Clean up rally timeout on unmount
+  useEffect(() => {
+    return () => {
+      if (rallyTimerRef.current !== null) {
+        window.clearTimeout(rallyTimerRef.current);
+      }
+    };
   }, []);
 
   // Mirror game state machine to document.body.dataset.state
@@ -279,10 +468,41 @@ export default function App() {
       try {
         const cloudChar = await loadCharacterFromCloud(firebaseUser.uid);
         if (cloudChar) {
-          setCharacter(cloudChar);
-          engineRef.current?.updateProfile(cloudChar, guildRef.current?.level || 0);
-          if (cloudChar.guildId) {
-            const g = await fetchGuildById(cloudChar.guildId);
+          const local = characterRef.current;
+          const mergedWaypoints = Array.from(
+            new Set([
+              'wp_sanctuary',
+              ...(local.unlockedWaypoints ?? []),
+              ...(cloudChar.unlockedWaypoints ?? []),
+            ]),
+          );
+          const mergedRelics: EchoRelicProgress = { wolf: 1, ...(local.echoRelics ?? {}) };
+          for (const [k, v] of Object.entries(cloudChar.echoRelics ?? {})) {
+            if (k in ECHO_DEFINITIONS && typeof v === 'number' && v > 0) {
+              const id = k as EchoId;
+              mergedRelics[id] = Math.max(mergedRelics[id] ?? 0, Math.min(5, Math.floor(v)));
+            }
+          }
+          const localRank = local.bestAbyssRank;
+          const cloudRank = cloudChar.bestAbyssRank;
+          const mergedBestRank =
+            cloudRank && localRank
+              ? ABYSS_RANK_ORDER[cloudRank] >= ABYSS_RANK_ORDER[localRank]
+                ? cloudRank
+                : localRank
+              : cloudRank ?? localRank;
+          const hydratedCloud = hydrateCharacterDefaults({
+            ...cloudChar,
+            unlockedWaypoints: mergedWaypoints,
+            echoRelics: mergedRelics,
+            equippedEchoId: cloudChar.equippedEchoId ?? local.equippedEchoId ?? 'wolf',
+            bestAbyssRank: mergedBestRank,
+            abyssClears: Math.max(cloudChar.abyssClears ?? 0, local.abyssClears ?? 0),
+          });
+          setCharacter(hydratedCloud);
+          engineRef.current?.updateProfile(hydratedCloud, guildRef.current?.level || 0);
+          if (hydratedCloud.guildId) {
+            const g = await fetchGuildById(hydratedCloud.guildId);
             if (g) setCurrentGuild(g);
           }
         } else {
@@ -351,6 +571,8 @@ export default function App() {
     const container = canvasMountRef.current;
     if (!container) return;
 
+    const initialRoomCode = getInitialRoomCode();
+
     const mp = new MultiplayerClient({
       onConnectionChange: (connected, code) => {
         setWsConnected(connected);
@@ -376,11 +598,43 @@ export default function App() {
       onRemoteSkill: (evt) => {
         engineRef.current?.playRemoteSkillVfx(evt);
       },
+      onPingUpdate: (ms) => {
+        setPingMs(ms);
+      },
+      onRallyPing: (ping) => {
+        setActiveRallyPing(ping);
+        if (rallyTimerRef.current !== null) {
+          window.clearTimeout(rallyTimerRef.current);
+        }
+        rallyTimerRef.current = window.setTimeout(() => {
+          setActiveRallyPing((curr) => (curr?.id === ping.id ? null : curr));
+        }, 12000);
+        engineRef.current?.playRallyBeaconVfx(ping.x, ping.z, ping.kind);
+        const kindLabel =
+          ping.kind === 'boss'
+            ? '🐉 Serbu Boss'
+            : ping.kind === 'help'
+              ? '🆘 Butuh Bantuan'
+              : '📍 Panggilan Tim';
+        showToast(`${kindLabel}: ${ping.senderName} di ${ping.zoneName}!`);
+      },
     });
     mpRef.current = mp;
 
     const initialChar = characterRef.current;
-    const stats = computeCharacterStats(initialChar.classId, initialChar.level, guildRef.current?.level || 0);
+    const initialEchoId = initialChar.equippedEchoId ?? 'wolf';
+    const initialEchoBonus = computeEchoRelicBonuses(
+      initialEchoId,
+      initialChar.echoRelics?.[initialEchoId] ?? 1,
+    );
+    const stats = computeCharacterStats(
+      initialChar.classId,
+      initialChar.level,
+      guildRef.current?.level || 0,
+      initialChar.weaponLevel || 1,
+      initialChar.armorLevel || 1,
+      initialEchoBonus,
+    );
     mp.connect({
       name: initialChar.name,
       guildTag: guildRef.current?.tag || '',
@@ -389,91 +643,163 @@ export default function App() {
       appearance: initialChar.appearance,
       hp: stats.maxHp,
       maxHp: stats.maxHp,
-      roomCode: 'AETHERIA-1',
+      roomCode: initialRoomCode,
     });
 
-    const engine = new AetheriaEngine(container, initialChar, {
-      onHudUpdate: (snap) => setHud(snap),
-      onFloatingDamages: (list) => setFloatingDamages(list),
-      onEnemyBars: (bars) => setEnemyBars(bars),
-      onRemoteLabels: (labels) => setRemoteLabels(labels),
-      onProgressionEvent: ({ xpGain, goldGain, bossKill }) => {
-        setCharacter((prev) => {
-          const xpRes = applyXpGain(prev.level, prev.xp, xpGain);
-          const next: CharacterProfile = {
-            ...prev,
-            level: xpRes.level,
-            xp: xpRes.xp,
-            gold: prev.gold + goldGain,
-            bossKills: prev.bossKills + (bossKill ? 1 : 0),
-          };
-          engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
-          if (xpRes.leveledUp) {
-            showToast(`Naik ke Level ${xpRes.level}! Atribut meningkat.`);
+    const engine = new AetheriaEngine(
+      container,
+      initialChar,
+      {
+        onHudUpdate: (snap) => setHud(snap),
+        onFloatingDamages: (list) => setFloatingDamages(list),
+        onEnemyBars: (bars) => setEnemyBars(bars),
+        onRemoteLabels: (labels) => setRemoteLabels(labels),
+        onProgressionEvent: ({ xpGain, goldGain, bossKill }) => {
+          setCharacter((prev) => {
+            const xpRes = applyXpGain(prev.level, prev.xp, xpGain);
+            const next: CharacterProfile = {
+              ...prev,
+              level: xpRes.level,
+              xp: xpRes.xp,
+              gold: prev.gold + goldGain,
+              bossKills: prev.bossKills + (bossKill ? 1 : 0),
+            };
+            engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
+            if (xpRes.leveledUp) {
+              showToast(`Naik ke Level ${xpRes.level}! Atribut meningkat.`);
+              if (userRef.current) {
+                void saveCharacterToCloud(userRef.current.uid, next).catch(() => {});
+              }
+            }
+            return next;
+          });
+        },
+        onChestOpened: ({ chestId, label, goldGain, xpGain }) => {
+          setCharacter((prev) => {
+            const opened = prev.chestsOpened || [];
+            if (opened.includes(chestId)) return prev;
+            const xpRes = applyXpGain(prev.level, prev.xp, xpGain);
+            const next: CharacterProfile = {
+              ...prev,
+              level: xpRes.level,
+              xp: xpRes.xp,
+              gold: prev.gold + goldGain,
+              chestsOpened: [...opened, chestId],
+            };
+            engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
+            showToast(`${label} dibuka! +${goldGain}G, +${xpGain}XP & +1 Ramuan HP.`);
+            return next;
+          });
+        },
+        onPlayerStateBroadcast: (state) => {
+          mpRef.current?.sendPlayerState({
+            ...state,
+            level: characterRef.current.level,
+            name: characterRef.current.name,
+            guildTag: guildRef.current?.tag || '',
+          });
+        },
+        onSkillBroadcast: (evt) => {
+          mpRef.current?.sendSkillVfx(evt);
+        },
+        onBossDamageDealt: (damage, bossId) => {
+          mpRef.current?.sendBossDamage(damage, bossId);
+        },
+        onGameOver: (snap) => {
+          setOutcome(snap);
+          setOverlay('none');
+          setPhase('gameover');
+        },
+        onPauseToggle: () => {
+          if (overlayRef.current !== 'none') {
+            setOverlay('none');
+            return;
+          }
+          setPhase((curr) => (curr === 'playing' ? 'paused' : curr === 'paused' ? 'playing' : curr));
+        },
+        onHotkeyOverlay: (target) => {
+          if (target === 'chat') {
+            setChatOpen((v) => !v);
+            return;
+          }
+          if (target === 'customize') {
+            setPreviousPhase('playing');
+            setOverlay('none');
+            setPhase('customizing');
+            return;
+          }
+          setOverlay((curr) => (curr === target ? 'none' : target));
+        },
+        onWaypointUnlocked: ({ waypointId, name }) => {
+          setCharacter((prev) => {
+            const existing = prev.unlockedWaypoints ?? ['wp_sanctuary'];
+            if (existing.includes(waypointId)) return prev;
+            const next: CharacterProfile = {
+              ...prev,
+              unlockedWaypoints: [...existing, waypointId],
+            };
+            engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
             if (userRef.current) {
               void saveCharacterToCloud(userRef.current.uid, next).catch(() => {});
             }
+            showToast(`Kristal Waypoint Terbuka: ${name}! [V]`);
+            return next;
+          });
+        },
+        onEchoRelicDropped: ({ echoId, newLevel }) => {
+          setCharacter((prev) => {
+            const currLvl = prev.echoRelics?.[echoId] ?? 0;
+            const clamped = Math.max(currLvl, Math.min(5, Math.floor(newLevel)));
+            const next: CharacterProfile = {
+              ...prev,
+              echoRelics: {
+                wolf: 1,
+                ...(prev.echoRelics ?? {}),
+                [echoId]: clamped,
+              },
+            };
+            engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
+            if (userRef.current) {
+              void saveCharacterToCloud(userRef.current.uid, next).catch(() => {});
+            }
+            const echoName = ECHO_DEFINITIONS[echoId]?.name ?? echoId;
+            showToast(`Echo Relic Diserap: ${echoName} · Lv.${clamped} ${'★'.repeat(clamped)}!`);
+            return next;
+          });
+        },
+        onAbyssalTrialCompleted: ({ cleared, rank, elapsedSeconds, wavesCleared, goldGain, xpGain }) => {
+          setCharacter((prev) => {
+            const prevRank = prev.bestAbyssRank;
+            const nextBestRank = cleared
+              ? !prevRank || ABYSS_RANK_ORDER[rank] > ABYSS_RANK_ORDER[prevRank]
+                ? rank
+                : prevRank
+              : prevRank;
+            const nextClears = (prev.abyssClears ?? 0) + (cleared ? 1 : 0);
+            const next: CharacterProfile = {
+              ...prev,
+              bestAbyssRank: nextBestRank,
+              abyssClears: nextClears,
+            };
+            engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
+            if (userRef.current) {
+              void saveCharacterToCloud(userRef.current.uid, next).catch(() => {});
+            }
+            return next;
+          });
+          if (cleared) {
+            showToast(
+              `Abyssal Trial Selesai! RANK ${rank} (${elapsedSeconds.toFixed(1)}d) · +${goldGain}G, +${xpGain}XP!`,
+            );
+          } else {
+            showToast(
+              `Ujian Abyssal Berakhir (Gelombang ${wavesCleared}/3 · Rank ${rank}) · +${goldGain}G, +${xpGain}XP`,
+            );
           }
-          return next;
-        });
+        },
       },
-      onChestOpened: ({ chestId, label, goldGain, xpGain }) => {
-        setCharacter((prev) => {
-          const opened = prev.chestsOpened || [];
-          if (opened.includes(chestId)) return prev;
-          const xpRes = applyXpGain(prev.level, prev.xp, xpGain);
-          const next: CharacterProfile = {
-            ...prev,
-            level: xpRes.level,
-            xp: xpRes.xp,
-            gold: prev.gold + goldGain,
-            chestsOpened: [...opened, chestId],
-          };
-          engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
-          showToast(`${label} dibuka! +${goldGain}G, +${xpGain}XP & +1 Ramuan HP.`);
-          return next;
-        });
-      },
-      onPlayerStateBroadcast: (state) => {
-        mpRef.current?.sendPlayerState({
-          ...state,
-          level: characterRef.current.level,
-          name: characterRef.current.name,
-          guildTag: guildRef.current?.tag || '',
-        });
-      },
-      onSkillBroadcast: (evt) => {
-        mpRef.current?.sendSkillVfx(evt);
-      },
-      onBossDamageDealt: (damage) => {
-        mpRef.current?.sendBossDamage(damage);
-      },
-      onGameOver: (snap) => {
-        setOutcome(snap);
-        setOverlay('none');
-        setPhase('gameover');
-      },
-      onPauseToggle: () => {
-        if (overlayRef.current !== 'none') {
-          setOverlay('none');
-          return;
-        }
-        setPhase((curr) => (curr === 'playing' ? 'paused' : curr === 'paused' ? 'playing' : curr));
-      },
-      onHotkeyOverlay: (target) => {
-        if (target === 'chat') {
-          setChatOpen((v) => !v);
-          return;
-        }
-        if (target === 'customize') {
-          setPreviousPhase('playing');
-          setOverlay('none');
-          setPhase('customizing');
-          return;
-        }
-        setOverlay((curr) => (curr === target ? 'none' : target));
-      },
-    }, loadInitialQuality());
+      loadInitialQuality(),
+    );
     engineRef.current = engine;
     if (autoStart) {
       engine.setPhase('playing');
@@ -491,6 +817,21 @@ export default function App() {
     setOutcome(null);
     setOverlay('none');
     setPhase('playing');
+    if (isMobileOrTouchDevice()) {
+      void requestMobileLandscapeFullscreen().then(() => {
+        setIsFullscreen(isDocumentFullscreen());
+        setForcedLandscape(syncRootLandscapeClass());
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    void toggleFullscreenLandscape().then(() => {
+      setIsFullscreen(isDocumentFullscreen());
+      setForcedLandscape(syncRootLandscapeClass());
+      window.dispatchEvent(new Event('resize'));
+    });
   }, []);
 
   const handleOpenCustomize = useCallback((fromPhase: GamePhase) => {
@@ -498,6 +839,27 @@ export default function App() {
     setOverlay('none');
     setPhase('customizing');
   }, []);
+
+  const handleUploadCustomVrm = useCallback(
+    (gender: GenderId, file: File | null) => {
+      engineRef.current?.setCustomVrmFile(gender, file);
+      setCustomVrmNames((prev) => {
+        const next = { ...prev };
+        if (file) {
+          next[gender] = file.name;
+        } else {
+          delete next[gender];
+        }
+        return next;
+      });
+      if (file) {
+        showToast(`Model VRM "${file.name}" dimuat!`);
+      } else {
+        showToast('Kembali ke model VRM bawaan.');
+      }
+    },
+    [showToast],
+  );
 
   const handleSaveCharacter = useCallback(
     async (saved: CharacterProfile) => {
@@ -718,6 +1080,7 @@ export default function App() {
   };
 
   const handleJoinRoom = (code: string) => {
+    setActiveRallyPing(null);
     const stats = computeCharacterStats(character.classId, character.level, currentGuild?.level || 0);
     mpRef.current?.joinRoom(code, {
       name: character.name,
@@ -730,6 +1093,60 @@ export default function App() {
     });
     showToast(`Berpindah ke saluran Co-op ${code.toUpperCase()}`);
   };
+
+  const handleSendRallyPing = useCallback(
+    (kind: 'rally' | 'boss' | 'help') => {
+      const snap = hudRef.current;
+      mpRef.current?.sendRallyPing({
+        x: snap.playerX,
+        y: 0,
+        z: snap.playerZ,
+        zoneName: snap.zoneName || 'Aetheria',
+        kind,
+      });
+      engineRef.current?.playRallyBeaconVfx(snap.playerX, snap.playerZ, kind);
+      const label =
+        kind === 'boss'
+          ? 'Sinyal Serbu Boss dikirim ke tim!'
+          : kind === 'help'
+            ? 'Sinyal SOS Bantuan dikirim ke tim!'
+            : 'Sinyal Kumpul Tim dikirim!';
+      showToast(label);
+    },
+    [showToast],
+  );
+
+  const handleSendQuickRally = useCallback(() => {
+    handleSendRallyPing('rally');
+  }, [handleSendRallyPing]);
+
+  const handleTeleportToAlly = useCallback(
+    (ally: RemotePlayerState) => {
+      const ok = engineRef.current?.teleportToCoordinates(ally.x, ally.z, ally.name);
+      if (ok) {
+        setOverlay('none');
+        showToast(`Teleportasi menyusul ${ally.name} di ${ally.zoneName || 'Aetheria'}!`);
+      } else {
+        showToast('Tidak dapat teleportasi saat arena terkunci atau ujian aktif.');
+      }
+    },
+    [showToast],
+  );
+
+  const handleTeleportToRally = useCallback(
+    (ping: CoopRallyPing) => {
+      const ok = engineRef.current?.teleportToCoordinates(ping.x, ping.z, ping.senderName);
+      if (ok) {
+        engineRef.current?.playRallyBeaconVfx(ping.x, ping.z, ping.kind);
+        setActiveRallyPing(null);
+        setOverlay('none');
+        showToast(`Menyusul panggilan ${ping.senderName} di ${ping.zoneName}!`);
+      } else {
+        showToast('Tidak dapat teleportasi saat arena terkunci atau ujian aktif.');
+      }
+    },
+    [showToast],
+  );
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -760,11 +1177,64 @@ export default function App() {
   const handleOpenGuild = useCallback(() => setOverlay('guild'), []);
   const handleOpenCoop = useCallback(() => setOverlay('coop'), []);
   const handleOpenForge = useCallback(() => setOverlay('forge'), []);
+  const handleOpenWaypoints = useCallback(() => setOverlay('waypoints'), []);
+  const handleOpenAbyss = useCallback(() => setOverlay('abyss'), []);
+  const handleTeleportWaypoint = useCallback(
+    (waypointId: string) => {
+      const ok = engineRef.current?.teleportToWaypoint(waypointId);
+      if (ok) {
+        setOverlay('none');
+        const wp = WAYPOINT_DEFINITIONS.find((w) => w.id === waypointId);
+        showToast(`Teleportasi ke ${wp?.name ?? 'Kristal Waypoint'}!`);
+      } else {
+        showToast('Teleportasi tidak tersedia saat ini.');
+      }
+    },
+    [showToast],
+  );
+  const handleSelectEcho = useCallback(
+    (echoId: EchoId) => {
+      setCharacter((prev) => {
+        const unlockedLvl = prev.echoRelics?.[echoId] ?? (echoId === 'wolf' ? 1 : 0);
+        if (unlockedLvl <= 0) return prev;
+        const next: CharacterProfile = { ...prev, equippedEchoId: echoId };
+        engineRef.current?.setEquippedEcho(echoId);
+        engineRef.current?.updateProfile(next, guildRef.current?.level || 0);
+        if (userRef.current) {
+          void saveCharacterToCloud(userRef.current.uid, next).catch(() => {});
+        }
+        showToast(`Echo Dipasang [Q]: ${ECHO_DEFINITIONS[echoId].name} (Lv.${unlockedLvl})`);
+        return next;
+      });
+    },
+    [showToast],
+  );
+  const handleStartAbyssTrial = useCallback(() => {
+    const ok = engineRef.current?.startAbyssalTrial();
+    if (ok) {
+      setOverlay('none');
+      showToast('Abyssal Spire Trial dimulai! Taklukkan 3 Gelombang!');
+    } else {
+      showToast('Tidak dapat memulai Ujian Abyssal saat ini.');
+    }
+  }, [showToast]);
+  const handleAbandonAbyssTrial = useCallback(() => {
+    engineRef.current?.abandonAbyssalTrial();
+    setOverlay('none');
+    showToast('Keluar dari Ujian Abyssal.');
+  }, [showToast]);
   const handleCycleTimeOfDay = useCallback(() => {
     const next = engineRef.current?.cycleTimeOfDay();
     if (next) {
       const label = next === 'day' ? 'Pagi Cerah' : next === 'sunset' ? 'Senja Sakura' : 'Malam Bintang';
       showToast(`Suasana Langit: ${label}`);
+    }
+  }, [showToast]);
+  const handleCycleDifficulty = useCallback(() => {
+    const next = engineRef.current?.cycleDifficulty();
+    if (next) {
+      const label = next === 'abyss' ? 'Abyss (Ekstrem)' : next === 'hard' ? 'Hard (Sulit)' : 'Normal';
+      showToast(`Tingkat Kesulitan: ${label}`);
     }
   }, [showToast]);
   const handleUpgradeWeapon = useCallback(() => {
@@ -817,43 +1287,39 @@ export default function App() {
   const handleSwapResonator = useCallback((slot: 0 | 1 | 2) => engineRef.current?.triggerSwapResonator(slot), []);
   const handleSwapNextResonator = useCallback(() => engineRef.current?.triggerSwapNextResonator(), []);
 
+  // Mobile Virtual Analog Joystick & Hold-to-Glide callbacks
+  const handleVirtualMoveInput = useCallback((x: number, z: number) => {
+    engineRef.current?.setVirtualMoveInput(x, z);
+  }, []);
+  const handleVirtualJumpPress = useCallback(() => {
+    engineRef.current?.triggerJumpOrGlidePress();
+  }, []);
+  const handleVirtualJumpRelease = useCallback(() => {
+    engineRef.current?.triggerJumpOrGlideRelease();
+  }, []);
+
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#0b1220]">
       {/* Isolated WebGL Canvas Mount Container — NEVER re-mounted on HUD state changes */}
       <div ref={canvasMountRef} className="fixed inset-0 z-0" />
 
       {/* Title Screen */}
-      {phase === 'title' && (
+      {phase === 'title' ? (
         <TitleScreen
           character={character}
           user={user}
           authLoading={authLoading}
+          isMobileUi={isMobileUi}
+          onToggleFullscreen={handleToggleFullscreen}
           onStart={handleStartGame}
           onOpenCustomize={() => handleOpenCustomize('title')}
           onGoogleSignIn={handleGoogleSignIn}
           onSignOut={handleSignOut}
         />
-      )}
-
-      {/* Live 3D Character Customization Studio */}
-      {phase === 'customizing' && (
-        <CustomizationStudio
-          initialProfile={character}
-          guildLevel={currentGuild?.level || 0}
-          isCloudSignedIn={Boolean(user)}
-          onLivePreviewChange={(draft) => {
-            engineRef.current?.updateProfile(draft, currentGuild?.level || 0);
-          }}
-          onCameraModeChange={(mode) => {
-            engineRef.current?.setCustomCameraMode(mode);
-          }}
-          onSaveAndPlay={handleSaveCharacter}
-          onCancel={handleCancelCustomize}
-        />
-      )}
+      ) : null}
 
       {/* Playing HUD */}
-      {(phase === 'playing' || phase === 'paused') && (
+      {phase === 'playing' || phase === 'paused' ? (
         <GameHud
           character={character}
           guild={currentGuild}
@@ -864,16 +1330,27 @@ export default function App() {
           roomCode={roomCode}
           wsConnected={wsConnected}
           onlineCount={remotePlayers.length + 1}
+          isMobileUi={isMobileUi}
+          isFullscreen={isFullscreen}
+          pingMs={pingMs}
+          remotePlayers={remotePlayers}
+          activeRallyPing={activeRallyPing}
           chatMessages={chatMessages}
           chatOpen={chatOpen}
           muted={muted}
+          onToggleFullscreen={handleToggleFullscreen}
+          onSendQuickRally={handleSendQuickRally}
+          onAcceptRallyPing={handleTeleportToRally}
           onToggleChat={handleToggleChat}
           onSendChat={handleSendWorldChat}
           onOpenCustomize={handleOpenCustomizePlaying}
           onOpenGuild={handleOpenGuild}
           onOpenCoop={handleOpenCoop}
           onOpenForge={handleOpenForge}
+          onOpenWaypoints={handleOpenWaypoints}
+          onOpenAbyss={handleOpenAbyss}
           onCycleTimeOfDay={handleCycleTimeOfDay}
+          onCycleDifficulty={handleCycleDifficulty}
           onToggleMute={handleToggleMute}
           onPause={handleTogglePause}
           onTriggerAttack={handleTriggerAttack}
@@ -888,94 +1365,152 @@ export default function App() {
           onSwapResonator={handleSwapResonator}
           onSwapNextResonator={handleSwapNextResonator}
         />
-      )}
+      ) : null}
 
-      {/* Bengkel Tempa & Misi Modal */}
-      {phase === 'playing' && overlay === 'forge' && (
-        <ForgeModal
-          character={character}
-          guildLevel={currentGuild?.level || 0}
-          enemiesDefeated={hud.enemiesDefeated}
-          potions={hud.potions}
-          onUpgradeWeapon={handleUpgradeWeapon}
-          onUpgradeArmor={handleUpgradeArmor}
-          onBuyPotion={handleBuyPotion}
-          onClose={() => setOverlay('none')}
-        />
-      )}
+      {/* Ergonomic Multi-Touch Mobile Analog Joystick & Mobility Overlay */}
+      <MobileTouchControls
+        visible={isMobileUi && phase === 'playing' && overlay === 'none'}
+        isGliding={hud.isGliding}
+        dashCooldown={hud.dashCooldown}
+        nearbyInteractLabel={hud.nearbyInteractLabel}
+        onMoveInput={handleVirtualMoveInput}
+        onJumpPress={handleVirtualJumpPress}
+        onJumpRelease={handleVirtualJumpRelease}
+        onDash={handleTriggerDash}
+        onInteract={handleTriggerInteract}
+      />
 
-      {/* Guild Hall Modal */}
-      {phase === 'playing' && overlay === 'guild' && (
-        <GuildModal
-          character={character}
-          currentGuild={currentGuild}
-          members={guildMembers}
-          messages={guildMessages}
-          directoryGuilds={directoryGuilds}
-          isCloudSignedIn={Boolean(user)}
-          currentUid={user?.uid || 'guest'}
-          onCreateGuild={handleCreateGuild}
-          onJoinGuild={handleJoinGuild}
-          onLeaveGuild={handleLeaveGuild}
-          onContributeQuest={handleContributeGuildQuest}
-          onSendMessage={handleSendGuildMessage}
-          onClose={() => setOverlay('none')}
-        />
-      )}
+      {/* Code-Split Heavy Modal Overlays */}
+      <Suspense fallback={null}>
+        {/* Live 3D Character Customization Studio */}
+        {phase === 'customizing' ? (
+          <CustomizationStudio
+            initialProfile={character}
+            guildLevel={currentGuild?.level || 0}
+            isCloudSignedIn={Boolean(user)}
+            customVrmNames={customVrmNames}
+            onUploadCustomVrm={handleUploadCustomVrm}
+            onLivePreviewChange={(draft) => {
+              engineRef.current?.updateProfile(draft, currentGuild?.level || 0);
+            }}
+            onCameraModeChange={(mode) => {
+              engineRef.current?.setCustomCameraMode(mode);
+            }}
+            onSaveAndPlay={handleSaveCharacter}
+            onCancel={handleCancelCustomize}
+          />
+        ) : null}
 
-      {/* Co-op Multiplayer & World Boss Modal */}
-      {phase === 'playing' && overlay === 'coop' && (
-        <CoopModal
-          character={character}
-          guildTag={currentGuild?.tag || ''}
-          roomCode={roomCode}
-          wsConnected={wsConnected}
-          remotePlayers={remotePlayers}
-          bossState={bossState}
-          companionActive={hud.companionActive}
-          onJoinRoom={handleJoinRoom}
-          onTeleportZone={(zone) => engineRef.current?.teleportToZone(zone)}
-          onToggleCompanion={() => {
-            const active = engineRef.current?.toggleCompanion();
-            showToast(active ? 'Roh Penjaga dipanggil!' : 'Roh Penjaga dinonaktifkan.');
-          }}
-          onClose={() => setOverlay('none')}
-        />
-      )}
+        {/* Bengkel Tempa & Misi Modal */}
+        {phase === 'playing' && overlay === 'forge' ? (
+          <ForgeModal
+            character={character}
+            guildLevel={currentGuild?.level || 0}
+            enemiesDefeated={hud.enemiesDefeated}
+            potions={hud.potions}
+            onUpgradeWeapon={handleUpgradeWeapon}
+            onUpgradeArmor={handleUpgradeArmor}
+            onBuyPotion={handleBuyPotion}
+            onClose={() => setOverlay('none')}
+          />
+        ) : null}
 
-      {/* Pause / Victory / Defeat Status Modal */}
-      {(phase === 'paused' || phase === 'gameover') && (
-        <StatusModal
-          mode={phase}
-          outcome={outcome}
-          level={character.level}
-          enemiesDefeated={hud.enemiesDefeated}
-          gold={character.gold}
-          graphicsQuality={graphicsQuality}
-          onChangeGraphicsQuality={handleChangeGraphicsQuality}
-          onResume={() => setPhase('playing')}
-          onRespawn={() => {
-            engineRef.current?.respawnPlayerAtSanctuary();
-            setOutcome(null);
-            setPhase('playing');
-          }}
-          onReturnTitle={() => {
-            setOverlay('none');
-            setOutcome(null);
-            setPhase('title');
-          }}
-        />
-      )}
+        {/* Guild Hall Modal */}
+        {phase === 'playing' && overlay === 'guild' ? (
+          <GuildModal
+            character={character}
+            currentGuild={currentGuild}
+            members={guildMembers}
+            messages={guildMessages}
+            directoryGuilds={directoryGuilds}
+            isCloudSignedIn={Boolean(user)}
+            currentUid={user?.uid || 'guest'}
+            onCreateGuild={handleCreateGuild}
+            onJoinGuild={handleJoinGuild}
+            onLeaveGuild={handleLeaveGuild}
+            onContributeQuest={handleContributeGuildQuest}
+            onSendMessage={handleSendGuildMessage}
+            onClose={() => setOverlay('none')}
+          />
+        ) : null}
+
+        {/* Co-op 2.0 Multiplayer & World Boss Modal */}
+        {phase === 'playing' && overlay === 'coop' ? (
+          <CoopModal
+            character={character}
+            guildTag={currentGuild?.tag || ''}
+            roomCode={roomCode}
+            wsConnected={wsConnected}
+            pingMs={pingMs}
+            remotePlayers={remotePlayers}
+            bossState={bossState}
+            activeRallyPing={activeRallyPing}
+            companionActive={hud.companionActive}
+            onJoinRoom={handleJoinRoom}
+            onTeleportZone={(zone) => engineRef.current?.teleportToZone(zone)}
+            onSendRallyPing={handleSendRallyPing}
+            onTeleportToAlly={handleTeleportToAlly}
+            onTeleportToRally={handleTeleportToRally}
+            onCopyNotice={showToast}
+            onToggleCompanion={() => {
+              const active = engineRef.current?.toggleCompanion();
+              showToast(active ? 'Roh Penjaga dipanggil!' : 'Roh Penjaga dinonaktifkan.');
+            }}
+            onClose={() => setOverlay('none')}
+          />
+        ) : null}
+
+        {/* World Map Waypoints, Echo Relic Switcher & Abyssal Spire Trial Modal */}
+        {phase === 'playing' && (overlay === 'waypoints' || overlay === 'abyss') ? (
+          <AbyssalTrialModal
+            mode={overlay}
+            character={character}
+            hud={hud}
+            onSwitchMode={(nextMode) => setOverlay(nextMode)}
+            onTeleportWaypoint={handleTeleportWaypoint}
+            onSelectEcho={handleSelectEcho}
+            onStartAbyssTrial={handleStartAbyssTrial}
+            onAbandonAbyssTrial={handleAbandonAbyssTrial}
+            onClose={() => setOverlay('none')}
+          />
+        ) : null}
+
+        {/* Pause / Victory / Defeat Status Modal */}
+        {phase === 'paused' || phase === 'gameover' ? (
+          <StatusModal
+            mode={phase}
+            outcome={outcome}
+            character={character}
+            guildLevel={currentGuild?.level || 0}
+            level={character.level}
+            enemiesDefeated={hud.enemiesDefeated}
+            gold={character.gold}
+            graphicsQuality={graphicsQuality}
+            onChangeGraphicsQuality={handleChangeGraphicsQuality}
+            onResume={() => setPhase('playing')}
+            onRespawn={() => {
+              engineRef.current?.respawnPlayerAtSanctuary();
+              setOutcome(null);
+              setPhase('playing');
+            }}
+            onReturnTitle={() => {
+              setOverlay('none');
+              setOutcome(null);
+              setPhase('title');
+            }}
+          />
+        ) : null}
+      </Suspense>
 
       {/* Subtle Transient Toast */}
-      {toast && (
+      {toast ? (
         <div
           role="status"
           className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#0d1526]/95 border border-[#d4af72]/50 text-xs font-semibold text-[#f5f3ef] shadow-xl pointer-events-none"
         >
           {toast}
         </div>
-      )}
+      ) : null}
     </main>
   );
 }

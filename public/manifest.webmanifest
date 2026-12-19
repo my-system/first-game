@@ -1,0 +1,11 @@
+{
+  "name": "Aetheria Chronicles",
+  "short_name": "Aetheria",
+  "description": "3D Anime Open-World Action MMORPG with real-time combat, co-op multiplayer, and guild progression.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220"
+}

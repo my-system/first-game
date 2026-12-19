@@ -1,21 +1,223 @@
 import type {
+  AbyssRank,
   CharacterAppearance,
   ClassDefinition,
   ClassId,
   ComputedStats,
+  DifficultyMode,
+  EchoId,
+  ElementId,
+  ElementReactionId,
+  EliteAffixId,
+  WaypointDef,
 } from '../types/game';
 
-export const WORLD_PLAYABLE_RADIUS = 96;
-export const BOSS_ARENA_CENTER = { x: 0, z: -66 };
+export const WORLD_PLAYABLE_RADIUS = 260;
 export const SANCTUARY_CENTER = { x: 0, z: 0 };
+export const ABYSSAL_RIFT_CENTER = { x: -14, z: -10 };
+export const SAKURA_BOSS_CENTER = { x: 118, z: -48 };
+export const LAKE_BOSS_CENTER = { x: 112, z: 104 };
+export const RUINS_BOSS_CENTER = { x: -124, z: -46 };
+export const TUNDRA_CENTER = { x: -96, z: 132 };
+export const BOSS_ARENA_CENTER = { x: 0, z: -205 };
+
+export type BossArchetypeId = 'frostfang' | 'tidewarden' | 'colossus' | 'boss';
+
+export interface BossArenaConfig {
+  archetype: BossArchetypeId;
+  center: { x: number; z: number };
+  radius: number;
+  triggerRadius: number;
+  color: string;
+  name: string;
+}
+
+export const BOSS_ARENA_CONFIGS: Record<BossArchetypeId, BossArenaConfig> = {
+  frostfang: {
+    archetype: 'frostfang',
+    center: SAKURA_BOSS_CENTER,
+    radius: 21,
+    triggerRadius: 17,
+    color: '#38bdf8',
+    name: 'Kuil Sakura — Frostfang Alpha',
+  },
+  tidewarden: {
+    archetype: 'tidewarden',
+    center: LAKE_BOSS_CENTER,
+    radius: 20,
+    triggerRadius: 16.5,
+    color: '#22d3ee',
+    name: 'Pulau Danau — Tide Warden',
+  },
+  colossus: {
+    archetype: 'colossus',
+    center: RUINS_BOSS_CENTER,
+    radius: 22,
+    triggerRadius: 18,
+    color: '#a855f7',
+    name: 'Reruntuhan — Aether Colossus',
+  },
+  boss: {
+    archetype: 'boss',
+    center: BOSS_ARENA_CENTER,
+    radius: 26,
+    triggerRadius: 22,
+    color: '#ef4444',
+    name: 'Kaldera Naga — Aether Wyrm Ignis',
+  },
+};
+
+export const WAYPOINT_DEFINITIONS: WaypointDef[] = [
+  {
+    id: 'wp_sanctuary',
+    name: 'Alun-Alun Sanctuary',
+    zoneId: 'sanctuary',
+    x: 0,
+    z: 12,
+    unlockRadius: 6.5,
+    accentColor: '#38bdf8',
+    defaultUnlocked: true,
+  },
+  {
+    id: 'wp_sakura',
+    name: 'Tebing Kuil Sakura',
+    zoneId: 'sakura',
+    x: 82,
+    z: -20,
+    unlockRadius: 6.5,
+    accentColor: '#f472b6',
+  },
+  {
+    id: 'wp_lake',
+    name: 'Dermaga Danau Cahaya',
+    zoneId: 'lake',
+    x: 66,
+    z: 64,
+    unlockRadius: 6.5,
+    accentColor: '#22d3ee',
+  },
+  {
+    id: 'wp_ruins',
+    name: 'Mesa Reruntuhan Kristal',
+    zoneId: 'ruins',
+    x: -82,
+    z: -18,
+    unlockRadius: 6.5,
+    accentColor: '#a855f7',
+  },
+  {
+    id: 'wp_tundra',
+    name: 'Puncak Tundra Boreal',
+    zoneId: 'tundra',
+    x: -92,
+    z: 126,
+    unlockRadius: 6.5,
+    accentColor: '#7dd3fc',
+  },
+  {
+    id: 'wp_caldera',
+    name: 'Gerbang Kaldera Naga',
+    zoneId: 'caldera',
+    x: 0,
+    z: -170,
+    unlockRadius: 6.5,
+    accentColor: '#f97316',
+  },
+];
+
+export interface DifficultyCombatRules {
+  startPotions: number;
+  maxPotions: number;
+  potionCooldown: number;
+  staminaCostMult: number;
+  parryWindowStart: number;
+  perfectDodgeWindow: number;
+  bossComboMaxHits: number;
+  maxConcurrentAttackers: number;
+}
+
+export function getDifficultyCombatRules(mode: DifficultyMode): DifficultyCombatRules {
+  if (mode === 'abyss') {
+    return {
+      startPotions: 1,
+      maxPotions: 3,
+      potionCooldown: 14.0,
+      staminaCostMult: 1.18,
+      parryWindowStart: 0.54,
+      perfectDodgeWindow: 0.2,
+      bossComboMaxHits: 3,
+      maxConcurrentAttackers: 3,
+    };
+  }
+  if (mode === 'hard') {
+    return {
+      startPotions: 2,
+      maxPotions: 4,
+      potionCooldown: 12.0,
+      staminaCostMult: 1.0,
+      parryWindowStart: 0.44,
+      perfectDodgeWindow: 0.25,
+      bossComboMaxHits: 3,
+      maxConcurrentAttackers: 3,
+    };
+  }
+  return {
+    startPotions: 3,
+    maxPotions: 5,
+    potionCooldown: 12.0,
+    staminaCostMult: 0.85,
+    parryWindowStart: 0.35,
+    perfectDodgeWindow: 0.32,
+    bossComboMaxHits: 2,
+    maxConcurrentAttackers: 2,
+  };
+}
+
+export function isPerfectDodgeWindow(params: {
+  windupTimer: number;
+  chargeTimer: number;
+  distToPlayer: number;
+  attackRange: number;
+  enemyRadius: number;
+  windowSeconds: number;
+}): boolean {
+  const { windupTimer, chargeTimer, distToPlayer, attackRange, enemyRadius, windowSeconds } = params;
+  if (windupTimer > 0 && windupTimer <= windowSeconds && distToPlayer <= attackRange + 2.4) {
+    return true;
+  }
+  if (chargeTimer > 0 && distToPlayer <= enemyRadius + 4.2) {
+    return true;
+  }
+  return false;
+}
+
+export function getDifficultyMultipliers(mode: DifficultyMode): {
+  hpMult: number;
+  atkMult: number;
+  speedMult: number;
+  cooldownMult: number;
+  rewardMult: number;
+  label: string;
+} {
+  if (mode === 'abyss') {
+    return { hpMult: 2.0, atkMult: 1.75, speedMult: 1.24, cooldownMult: 0.72, rewardMult: 2.1, label: 'Abyss' };
+  }
+  if (mode === 'hard') {
+    return { hpMult: 1.45, atkMult: 1.35, speedMult: 1.12, cooldownMult: 0.85, rewardMult: 1.45, label: 'Hard' };
+  }
+  return { hpMult: 1.0, atkMult: 1.0, speedMult: 1.0, cooldownMult: 1.0, rewardMult: 1.0, label: 'Normal' };
+}
 
 export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
   bladeweaver: {
     id: 'bladeweaver',
     name: 'Bladeweaver',
     title: 'Ksatria Pedang Langit',
+    jobBadge: 'DPS Angin',
+    passiveTitle: 'Aliran Badai',
+    passiveSummary: 'Kombo 5-tebasan Aero: tebasan ke-5 melepas Tornado Slash, Plunge udara & +15% Forte.',
     weaponName: 'Katana Aether',
-    description: 'Serangan kombo cepat jarak dekat dengan tebasan angin dan tebasan badai area.',
+    description: 'Pendekar elemen Aero dengan koreografi katana 5-hit cepat, tebasan balik udara, dan serangan tahan (Charge) pemecah angin.',
     accentColor: '#38bdf8',
     baseHp: 220,
     baseMp: 100,
@@ -75,8 +277,11 @@ export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
     id: 'arcanist',
     name: 'Arcanist',
     title: 'Penyihir Kristal',
+    jobBadge: 'Mage Area',
+    passiveTitle: 'Resonansi Bintang',
+    passiveSummary: 'Rangkaian 5-rapal Arcane: hit ke-5 memicu Nova Astral AoE, memulihkan 8 MP & memicu reaksi elemen.',
     weaponName: 'Tongkat Bintang',
-    description: 'Menembakkan proyektil Aether jarak jauh, hujan meteor, dan aura pemulihan tim.',
+    description: 'Penyihir elemen Arcane dengan kombo 5-tembakan kristal bintang, fokus Charge Laser Aether, dan hujan meteor penghancur.',
     accentColor: '#a78bfa',
     baseHp: 175,
     baseMp: 150,
@@ -92,14 +297,14 @@ export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
         id: 'arcane_nova',
         slot: 1,
         keyLabel: '1',
-        name: 'Ledakan Arkan',
-        roleClue: 'Area Sihir',
+        name: 'Hujan Bintang',
+        roleClue: '5 Orb Bintang',
         mpCost: 22,
         cooldown: 4.0,
         damageMultiplier: 2.0,
         range: 10.0,
         radius: 5.5,
-        effectType: 'slash_nova',
+        effectType: 'arcane_barrage',
         vfxColor: '#c084fc',
       },
       {
@@ -136,8 +341,11 @@ export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
     id: 'valkyrie',
     name: 'Valkyrie',
     title: 'Penjaga Tombak Cahaya',
+    jobBadge: 'Vanguard',
+    passiveTitle: 'Aegis Surya',
+    passiveSummary: 'Kombo 5-hantaman Solar: hit ke-5 menghantam bumi, -22% damage diterima & +25% kerusakan Stagger.',
     weaponName: 'Tombak Surya',
-    description: 'Daya tahan tinggi, jangkauan tombak luas, dan serangan lompatan penghancur.',
+    description: 'Vanguard elemen Solar dengan rangkaian 5-ayunan tombak berat, tusukan Charge Surya, dan lompatan penghancur perisai.',
     accentColor: '#f59e0b',
     baseHp: 265,
     baseMp: 105,
@@ -167,14 +375,14 @@ export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
         id: 'aegis_vow',
         slot: 2,
         keyLabel: '2',
-        name: 'Sumpah Perisai',
-        roleClue: 'Heal Diri',
+        name: 'Kubah Aegis',
+        roleClue: 'Perisai & Heal',
         mpCost: 22,
         cooldown: 9.0,
         damageMultiplier: 0,
         range: 5.0,
         radius: 5.0,
-        effectType: 'heal_aura',
+        effectType: 'aegis_dome',
         vfxColor: '#fcd34d',
       },
       {
@@ -197,8 +405,11 @@ export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
     id: 'shadowblade',
     name: 'Shadowblade',
     title: 'Pemburu Bayangan',
+    jobBadge: 'Assassin',
+    passiveTitle: 'Langkah Gerhana',
+    passiveSummary: 'Kombo 5-sabetan Umbral: hit ke-5 menebas silang bayangan, +25% Crit Damage & Dash menembus target.',
     weaponName: 'Belati Kembar',
-    description: 'Gerakan sangat lincah, tingkat kritikal tertinggi, dan kombo kilat mematikan.',
+    description: 'Assassin elemen Umbral dengan koreografi 5-hit belati kembar super kilat, serangan udara memutar, dan eksekusi kritikal.',
     accentColor: '#f43f5e',
     baseHp: 195,
     baseMp: 115,
@@ -242,72 +453,312 @@ export const CLASS_DEFINITIONS: Record<ClassId, ClassDefinition> = {
         id: 'shadow_lotus',
         slot: 3,
         keyLabel: '3',
-        name: 'Teratai Gelap',
-        roleClue: 'Ledakan Kritikal',
+        name: 'Eksekusi Gerhana',
+        roleClue: 'Tebasan Kritikal',
         mpCost: 38,
         cooldown: 10.0,
         damageMultiplier: 3.55,
         range: 6.0,
         radius: 6.4,
-        effectType: 'meteor_burst',
+        effectType: 'eclipse_cross',
         vfxColor: '#f43f5e',
       },
     ],
   },
 };
 
-export function groundHeightAt(x: number, z: number): number {
-  const distFromOrigin = Math.hypot(x, z);
-
-  // Smooth Sanctuary Plaza plateau around spawn (0, 0)
-  const plazaBlend = Math.min(1, Math.max(0, (distFromOrigin - 13) / 10));
-
-  // Gentle rolling anime hills
-  const hills =
-    (Math.sin(x * 0.055) * Math.cos(z * 0.055) * 2.1 +
-      Math.sin((x + z) * 0.032) * 1.45 +
-      Math.cos(x * 0.09 - z * 0.07) * 0.55) *
-    plazaBlend;
-
-  // Boss caldera arena centered at (0, -66): flat circular floor at y = 0.6
-  const distFromBoss = Math.hypot(x - BOSS_ARENA_CENTER.x, z - BOSS_ARENA_CENTER.z);
-  let h = hills;
-  if (distFromBoss < 24) {
-    const calderaT = Math.min(1, Math.max(0, (distFromBoss - 16) / 8));
-    h = 0.6 * (1 - calderaT) + hills * calderaT;
-  }
-
-  // Sunlit lake shallow basin at (+44, +36)
-  const distFromLake = Math.hypot(x - 44, z - 36);
-  if (distFromLake < 22) {
-    const lakeFactor = Math.max(0, 1 - distFromLake / 22);
-    h -= lakeFactor * lakeFactor * 2.4;
-  }
-
-  // Natural scenic mountain cliff perimeter beyond radius 88m (never a floating box wall!)
-  if (distFromOrigin > 88) {
-    const rim = (distFromOrigin - 88) / 14;
-    const ridgeNoise = 1 + 0.25 * Math.sin(Math.atan2(z, x) * 9);
-    h += rim * rim * 7.5 * ridgeNoise;
-  }
-
-  return h;
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
-export function getZoneAt(x: number, z: number): { id: string; name: string; danger: string } {
-  if (Math.hypot(x, z) < 22) {
-    return { id: 'sanctuary', name: 'Alun-Alun Aetheria', danger: 'Zona Aman' };
+function segmentProjection(x: number, z: number, ax: number, az: number, bx: number, bz: number) {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  const rawT = lenSq > 0 ? ((x - ax) * dx + (z - az) * dz) / lenSq : 0;
+  const t = Math.max(0, Math.min(1, rawT));
+  const dist = Math.hypot(x - (ax + t * dx), z - (az + t * dz));
+  return { rawT, t, dist };
+}
+
+function applyPlateau(params: {
+  x: number;
+  z: number;
+  baseH: number;
+  cx: number;
+  cz: number;
+  topRadius: number;
+  cliffWidth: number;
+  topY: number;
+  ramp?: {
+    x0: number;
+    z0: number;
+    x1: number;
+    z1: number;
+    halfWidth: number;
+  };
+}): number {
+  const { x, z, baseH, cx, cz, topRadius, cliffWidth, topY, ramp } = params;
+  const d = Math.hypot(x - cx, z - cz);
+  const pMask = 1 - smoothstep(topRadius, topRadius + cliffWidth, d);
+
+  let rampMask = 0;
+  if (ramp) {
+    const dx = ramp.x1 - ramp.x0;
+    const dz = ramp.z1 - ramp.z0;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq > 0) {
+      const u = ((x - ramp.x0) * dx + (z - ramp.z0) * dz) / lenSq;
+      const uc = Math.max(0, Math.min(1.25, u));
+      const rDist = Math.hypot(x - (ramp.x0 + uc * dx), z - (ramp.z0 + uc * dz));
+      const rampElevT = smoothstep(0, 1, Math.max(0, Math.min(1, uc)));
+      const rampWidthT = 1 - smoothstep(ramp.halfWidth, ramp.halfWidth + 3.2, rDist);
+      rampMask = rampElevT * rampWidthT;
+    }
   }
-  if (Math.hypot(x - BOSS_ARENA_CENTER.x, z - BOSS_ARENA_CENTER.z) < 25) {
-    return { id: 'caldera', name: 'Kawah Naga Ignis', danger: 'World Boss' };
+
+  const mask = Math.max(pMask, rampMask);
+  if (mask <= 0) return baseH;
+  return baseH * (1 - mask) + topY * mask;
+}
+
+/**
+ * Pure terrain elevation WITHOUT walkable bridge decks.
+ * Carves the Danau Cahaya water basin & Ruin Chasm gorge cleanly underneath bridges.
+ */
+export function terrainHeightAt(x: number, z: number): number {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return 0;
+
+  const distFromOrigin = Math.hypot(x, z);
+
+  // Flat Sanctuary Plaza (dist < 22 => y = 0) with smooth transition across 22..36m
+  const plazaBlend = smoothstep(22, 36, distFromOrigin);
+
+  // Gentle rolling anime hills across the 260m open world
+  const hills =
+    (Math.sin(x * 0.035) * Math.cos(z * 0.035) * 2.4 +
+      Math.sin((x + z) * 0.022) * 1.65 +
+      Math.cos(x * 0.065 - z * 0.055) * 0.65) *
+    plazaBlend;
+
+  let h = hills;
+
+  // Flattened Sakura Shrine & Ruins Mini-Boss Arenas
+  const distSakuraArena = Math.hypot(x - SAKURA_BOSS_CENTER.x, z - SAKURA_BOSS_CENTER.z);
+  if (distSakuraArena < 24) {
+    const sT = 1 - smoothstep(17, 24, distSakuraArena);
+    h = h * (1 - sT) + 1.2 * sT;
   }
-  if (Math.hypot(x - 44, z - 36) < 26) {
-    return { id: 'lake', name: 'Danau Cahaya', danger: 'Lv. 2–4' };
+
+  const distRuinsArena = Math.hypot(x - RUINS_BOSS_CENTER.x, z - RUINS_BOSS_CENTER.z);
+  if (distRuinsArena < 25) {
+    const rT = 1 - smoothstep(18, 25, distRuinsArena);
+    h = h * (1 - rT) + 1.6 * rT;
   }
-  if (x >= 0 && z < 20) {
-    return { id: 'sakura', name: 'Hutan Sakura', danger: 'Lv. 1–3' };
+
+  // World Boss Ignis sunken volcanic caldera at (0, -205): floor y = -1.6, +5.5m rim, southern entrance pass
+  const distFromBoss = Math.hypot(x - BOSS_ARENA_CENTER.x, z - BOSS_ARENA_CENTER.z);
+  if (distFromBoss < 48) {
+    const isSouthSide = smoothstep(-195, -183, z);
+    const passXMask = 1 - smoothstep(11, 18, Math.abs(x));
+    const passMask = isSouthSide * passXMask;
+
+    const rimUp = smoothstep(23, 32, distFromBoss);
+    const rimDown = 1 - smoothstep(34, 48, distFromBoss);
+    const rimProfile = rimUp * rimDown;
+
+    const floorMask = 1 - smoothstep(23, 36, distFromBoss);
+    let calderaH = h * (1 - floorMask) + -1.6 * floorMask;
+
+    const rimWeight = rimProfile * (1 - passMask);
+    calderaH = calderaH * (1 - rimWeight) + 5.5 * rimWeight;
+
+    if (passMask > 0 && z >= -184 && z <= -160) {
+      const passRampT = smoothstep(-162, -182, z);
+      const passTarget = h * (1 - passRampT) + -1.6 * passRampT;
+      calderaH = calderaH * (1 - passMask) + passTarget * passMask;
+    }
+
+    h = calderaH;
   }
-  return { id: 'ruins', name: 'Reruntuhan Kristal', danger: 'Lv. 3–6' };
+
+  // Danau Cahaya water basin around LAKE_BOSS_CENTER (112, 104):
+  // Central Boss Island (r < 17, y = 0.55), surrounding water basin (r in 18..44, y = -1.55), dry shoreline embankment
+  const distFromLake = Math.hypot(x - LAKE_BOSS_CENTER.x, z - LAKE_BOSS_CENTER.z);
+  if (distFromLake < 70) {
+    // Dry shoreline terrace around r in 49..62 (y = 0.75) so shore docks & waypoints stay dry above water
+    const shoreIn = smoothstep(44, 50, distFromLake);
+    const shoreOut = 1 - smoothstep(61, 70, distFromLake);
+    const shoreMask = shoreIn * shoreOut;
+    h = h * (1 - shoreMask) + 0.75 * shoreMask;
+
+    // Water basin r <= 44 -> -1.55 (smooth shore rise 43..50)
+    if (distFromLake < 50) {
+      const basinMask = 1 - smoothstep(43, 50, distFromLake);
+      h = h * (1 - basinMask) + -1.55 * basinMask;
+    }
+
+    // Central Boss Island r < 17 -> y = 0.55 (smooth transition 16.8..19.2)
+    if (distFromLake < 19.5) {
+      const islandMask = 1 - smoothstep(16.8, 19.2, distFromLake);
+      h = h * (1 - islandMask) + 0.55 * islandMask;
+    }
+  }
+
+  // Deep Ruin Chasm gorge around (-82, 4) separating Twin Crystal Ruin Mesas
+  const chasmProj = segmentProjection(x, z, -98, 4.5, -66, 4.5);
+  if (chasmProj.dist < 8.5) {
+    const chasmT = 1 - smoothstep(2.2, 8.5, chasmProj.dist);
+    h = h * (1 - chasmT) + -3.8 * chasmT;
+  }
+
+  // 1. Sakura Shrine Cliff Plateau: (82, -18), topRadius 15m, y = +9.5m, west ramp (48, -18) -> (68, -18)
+  if (Math.hypot(x - 70, z - -18) < 42) {
+    h = applyPlateau({
+      x,
+      z,
+      baseH: h,
+      cx: 82,
+      cz: -18,
+      topRadius: 15,
+      cliffWidth: 6.5,
+      topY: 9.5,
+      ramp: { x0: 48, z0: -18, x1: 68, z1: -18, halfWidth: 5.5 },
+    });
+  }
+
+  // 2a. Twin Crystal Ruin Mesa North: (-82, -18), topRadius 14m, y = +11.2m, east ramp (-46, -18) -> (-68, -18)
+  if (Math.hypot(x - -70, z - -18) < 42) {
+    h = applyPlateau({
+      x,
+      z,
+      baseH: h,
+      cx: -82,
+      cz: -18,
+      topRadius: 14,
+      cliffWidth: 5.5,
+      topY: 11.2,
+      ramp: { x0: -46, z0: -18, x1: -68, z1: -18, halfWidth: 5.5 },
+    });
+  }
+
+  // 2b. Twin Crystal Ruin Mesa South: (-82, 26), topRadius 13m, y = +11.2m
+  if (Math.hypot(x - -82, z - 26) < 25) {
+    h = applyPlateau({
+      x,
+      z,
+      baseH: h,
+      cx: -82,
+      cz: 26,
+      topRadius: 13,
+      cliffWidth: 5.5,
+      topY: 11.2,
+    });
+  }
+
+  // 3. Boreal Tundra Glacial Ridge Plateau: (-96, 132), topRadius 18m, y = +14.5m, SE ramp (-54, 92) -> (-82, 118)
+  if (Math.hypot(x - -80, z - 116) < 55) {
+    h = applyPlateau({
+      x,
+      z,
+      baseH: h,
+      cx: -96,
+      cz: 132,
+      topRadius: 18,
+      cliffWidth: 7.5,
+      topY: 14.5,
+      ramp: { x0: -54, z0: 92, x1: -82, z1: 118, halfWidth: 6.5 },
+    });
+  }
+
+  // 4. Sky Citadel Overlook Plateau: (48, -148), topRadius 14m, y = +16.8m, south ramp (48, -106) -> (48, -134)
+  if (Math.hypot(x - 48, z - -132) < 46) {
+    h = applyPlateau({
+      x,
+      z,
+      baseH: h,
+      cx: 48,
+      cz: -148,
+      topRadius: 14,
+      cliffWidth: 6.5,
+      topY: 16.8,
+      ramp: { x0: 48, z0: -106, x1: 48, z1: -134, halfWidth: 5.5 },
+    });
+  }
+
+  // Outer perimeter scenic mountain rim beyond radius 248m
+  if (distFromOrigin > 248) {
+    const rim = (distFromOrigin - 248) / 14;
+    const ridgeNoise = 1 + 0.22 * Math.sin(Math.atan2(z, x) * 11);
+    h += rim * rim * 8.5 * ridgeNoise;
+  }
+
+  if (!Number.isFinite(h)) return 0;
+  return Object.is(h, -0) ? 0 : h;
+}
+
+export function groundHeightAt(x: number, z: number): number {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return 0;
+  const baseH = terrainHeightAt(x, z);
+
+  // 1. Danau Cahaya Arch Bridge connecting shore (72, 70) -> island (98, 92) (half-width 2.5m, deck y = 0.85..1.55m)
+  const lakeBridge = segmentProjection(x, z, 72, 70, 98, 92);
+  if (lakeBridge.rawT >= -0.04 && lakeBridge.rawT <= 1.08 && lakeBridge.dist < 2.5) {
+    let bridgeDeckY: number;
+    if (lakeBridge.rawT < 0) {
+      const t = (lakeBridge.rawT + 0.04) / 0.04;
+      bridgeDeckY = baseH * (1 - t) + 0.85 * t;
+    } else if (lakeBridge.rawT > 1) {
+      const t = (lakeBridge.rawT - 1) / 0.08;
+      bridgeDeckY = 0.85 * (1 - t) + baseH * t;
+    } else {
+      bridgeDeckY = 0.85 + 0.7 * Math.sin(lakeBridge.rawT * Math.PI);
+    }
+    const edgeT = Math.min(1, (2.5 - lakeBridge.dist) / 0.45);
+    const out = baseH * (1 - edgeT) + Math.max(baseH, bridgeDeckY) * edgeT;
+    return Number.isFinite(out) ? (Object.is(out, -0) ? 0 : out) : 0;
+  }
+
+  // 2. Ruin Chasm Suspension Sky-Bridge connecting Mesa North (-82, -5) -> Mesa South (-82, 14) at y = 11.25m (half-width 2.4m)
+  const chasmBridge = segmentProjection(x, z, -82, -5, -82, 14);
+  if (chasmBridge.rawT >= -0.05 && chasmBridge.rawT <= 1.05 && chasmBridge.dist < 2.4) {
+    let skyDeckY = 11.25;
+    if (chasmBridge.rawT < 0) {
+      const t = (chasmBridge.rawT + 0.05) / 0.05;
+      skyDeckY = baseH * (1 - t) + 11.25 * t;
+    } else if (chasmBridge.rawT > 1) {
+      const t = (chasmBridge.rawT - 1) / 0.05;
+      skyDeckY = 11.25 * (1 - t) + baseH * t;
+    }
+    const edgeT = Math.min(1, (2.4 - chasmBridge.dist) / 0.4);
+    const out = baseH * (1 - edgeT) + Math.max(baseH, skyDeckY) * edgeT;
+    return Number.isFinite(out) ? (Object.is(out, -0) ? 0 : out) : 0;
+  }
+
+  return baseH;
+}
+
+export function getZoneAt(
+  x: number,
+  z: number,
+): { id: 'sanctuary' | 'sakura' | 'lake' | 'ruins' | 'tundra' | 'caldera'; name: string; danger: string } {
+  if (Math.hypot(x, z) < 36) {
+    return { id: 'sanctuary', name: 'Alun-Alun & Padang Sakura', danger: 'Zona Aman · Lv.1–3' };
+  }
+  if (z < -135 || Math.hypot(x - BOSS_ARENA_CENTER.x, z - BOSS_ARENA_CENTER.z) < 52) {
+    return { id: 'caldera', name: 'Kaldera Naga Vulkanik', danger: 'Bahaya Ekstrem · Lv.16+' };
+  }
+  if ((x < -25 && z > 55) || Math.hypot(x - TUNDRA_CENTER.x, z - TUNDRA_CENTER.z) < 60) {
+    return { id: 'tundra', name: 'Tundra Es Utara', danger: 'Zona Beku · Lv.13–15' };
+  }
+  if ((x > 25 && z > 32) || Math.hypot(x - LAKE_BOSS_CENTER.x, z - LAKE_BOSS_CENTER.z) < 62) {
+    return { id: 'lake', name: 'Danau Cahaya & Pulau Terapung', danger: 'Zona Air · Lv.7–10' };
+  }
+  if (x < 0) {
+    return { id: 'ruins', name: 'Ngarai Reruntuhan & Jembatan', danger: 'Zona Kuno · Lv.10–13' };
+  }
+  return { id: 'sakura', name: 'Hutan Sakura & Kristal', danger: 'Zona Berburu · Lv.4–7' };
 }
 
 export function computeGuildBuffs(guildLevel: number): { expBonusPct: number; atkBonusPct: number } {
@@ -434,22 +885,26 @@ export function computeCharacterStats(
   guildLevel = 0,
   weaponLevel = 1,
   armorLevel = 1,
+  echoBonus?: { passiveAtkPct?: number; passiveCritBonus?: number },
 ): ComputedStats {
   const def = CLASS_DEFINITIONS[classId];
   const lvl = Math.max(1, Math.min(99, Math.floor(level)));
   const wLvl = Math.max(1, Math.min(20, Math.floor(weaponLevel)));
   const aLvl = Math.max(1, Math.min(20, Math.floor(armorLevel)));
   const buffs = computeGuildBuffs(guildLevel);
+  const echoAtkPct = Math.max(0, Number(echoBonus?.passiveAtkPct) || 0);
+  const echoCrit = Math.max(0, Number(echoBonus?.passiveCritBonus) || 0);
+  const totalAtkBonusPct = buffs.atkBonusPct + echoAtkPct;
   const rawAtk = def.baseAtk + (lvl - 1) * 5 + (wLvl - 1) * 6;
   return {
     maxHp: Math.round(def.baseHp + (lvl - 1) * 28 + (aLvl - 1) * 32),
     maxMp: Math.round(def.baseMp + (lvl - 1) * 12 + (aLvl - 1) * 5),
-    atk: Math.round(rawAtk * (1 + buffs.atkBonusPct / 100)),
+    atk: Math.round(rawAtk * (1 + totalAtkBonusPct / 100)),
     def: Math.round(def.baseDef + (lvl - 1) * 3 + (aLvl - 1) * 4),
-    critChance: Math.min(0.75, def.baseCrit + (lvl - 1) * 0.005 + (wLvl - 1) * 0.015),
+    critChance: Math.min(0.85, def.baseCrit + (lvl - 1) * 0.005 + (wLvl - 1) * 0.015 + echoCrit),
     moveSpeed: def.moveSpeed,
     expBonusPct: buffs.expBonusPct,
-    atkBonusPct: buffs.atkBonusPct,
+    atkBonusPct: totalAtkBonusPct,
   };
 }
 
@@ -510,11 +965,21 @@ export function applyGuildXp(
   return { level, exp, leveledUp };
 }
 
-export type EnemyArchetypeId = 'slime' | 'wolf' | 'sentinel' | 'golem' | 'boss';
+export type EnemyArchetypeId =
+  | 'slime'
+  | 'wolf'
+  | 'sentinel'
+  | 'golem'
+  | 'frostfang'
+  | 'tidewarden'
+  | 'colossus'
+  | 'boss';
 
 export interface EnemyArchetypeConfig {
   id: EnemyArchetypeId;
   name: string;
+  title?: string;
+  isBoss?: boolean;
   policy: 'swarmer_hop' | 'flanker_orbit' | 'ranged_kite' | 'los_charger' | 'world_boss';
   maxHp: number;
   atk: number;
@@ -536,14 +1001,14 @@ export const ENEMY_ARCHETYPES: Record<EnemyArchetypeId, EnemyArchetypeConfig> = 
     id: 'slime',
     name: 'Slime Aether',
     policy: 'swarmer_hop',
-    maxHp: 95,
-    atk: 16,
-    def: 4,
-    speed: 4.5,
-    aggroRange: 17,
+    maxHp: 145,
+    atk: 25,
+    def: 7,
+    speed: 5.4,
+    aggroRange: 20,
     attackRange: 2.6,
-    windupDuration: 0.45,
-    attackCooldown: 1.6,
+    windupDuration: 0.4,
+    attackCooldown: 1.25,
     xpReward: 42,
     goldReward: 24,
     radius: 0.9,
@@ -554,14 +1019,14 @@ export const ENEMY_ARCHETYPES: Record<EnemyArchetypeId, EnemyArchetypeConfig> = 
     id: 'wolf',
     name: 'Serigala Kristal',
     policy: 'flanker_orbit',
-    maxHp: 145,
-    atk: 24,
-    def: 8,
-    speed: 7.2,
-    aggroRange: 21,
+    maxHp: 225,
+    atk: 36,
+    def: 12,
+    speed: 8.2,
+    aggroRange: 24,
     attackRange: 3.4,
-    windupDuration: 0.48,
-    attackCooldown: 1.85,
+    windupDuration: 0.42,
+    attackCooldown: 1.35,
     xpReward: 68,
     goldReward: 40,
     radius: 1.1,
@@ -572,14 +1037,14 @@ export const ENEMY_ARCHETYPES: Record<EnemyArchetypeId, EnemyArchetypeConfig> = 
     id: 'sentinel',
     name: 'Penjaga Arkan',
     policy: 'ranged_kite',
-    maxHp: 135,
-    atk: 26,
-    def: 9,
-    speed: 5.0,
-    aggroRange: 24,
+    maxHp: 210,
+    atk: 38,
+    def: 13,
+    speed: 5.8,
+    aggroRange: 27,
     attackRange: 13.5,
-    windupDuration: 0.6,
-    attackCooldown: 2.3,
+    windupDuration: 0.5,
+    attackCooldown: 1.65,
     xpReward: 82,
     goldReward: 52,
     radius: 1.05,
@@ -590,34 +1055,96 @@ export const ENEMY_ARCHETYPES: Record<EnemyArchetypeId, EnemyArchetypeConfig> = 
     id: 'golem',
     name: 'Golem Reruntuhan',
     policy: 'los_charger',
-    maxHp: 260,
-    atk: 36,
-    def: 18,
-    speed: 4.2,
-    aggroRange: 22,
+    maxHp: 420,
+    atk: 52,
+    def: 24,
+    speed: 5.0,
+    aggroRange: 25,
     attackRange: 9.0,
-    windupDuration: 0.72,
-    attackCooldown: 2.9,
+    windupDuration: 0.62,
+    attackCooldown: 2.15,
     xpReward: 125,
     goldReward: 80,
     radius: 1.65,
     primaryColor: '#64748b',
     accentColor: '#f59e0b',
   },
+  frostfang: {
+    id: 'frostfang',
+    name: 'Frostfang Alpha',
+    title: 'Mini-Boss · Hutan Sakura',
+    isBoss: true,
+    policy: 'flanker_orbit',
+    maxHp: 1250,
+    atk: 46,
+    def: 18,
+    speed: 8.6,
+    aggroRange: 25,
+    attackRange: 5.5,
+    windupDuration: 0.52,
+    attackCooldown: 1.45,
+    xpReward: 260,
+    goldReward: 180,
+    radius: 1.85,
+    primaryColor: '#4338ca',
+    accentColor: '#38bdf8',
+  },
+  tidewarden: {
+    id: 'tidewarden',
+    name: 'Tide Warden',
+    title: 'Mini-Boss · Pulau Danau Cahaya',
+    isBoss: true,
+    policy: 'ranged_kite',
+    maxHp: 1420,
+    atk: 48,
+    def: 20,
+    speed: 5.6,
+    aggroRange: 26,
+    attackRange: 16.0,
+    windupDuration: 0.58,
+    attackCooldown: 1.65,
+    xpReward: 290,
+    goldReward: 200,
+    radius: 1.9,
+    primaryColor: '#0284c7',
+    accentColor: '#67e8f9',
+  },
+  colossus: {
+    id: 'colossus',
+    name: 'Aether Colossus',
+    title: 'Mini-Boss · Reruntuhan Kristal',
+    isBoss: true,
+    policy: 'world_boss',
+    maxHp: 1850,
+    atk: 56,
+    def: 26,
+    speed: 5.2,
+    aggroRange: 25,
+    attackRange: 7.5,
+    windupDuration: 0.65,
+    attackCooldown: 1.85,
+    xpReward: 340,
+    goldReward: 240,
+    radius: 2.35,
+    primaryColor: '#4c1d95',
+    accentColor: '#fbbf24',
+  },
   boss: {
     id: 'boss',
     name: 'Aether Wyrm Ignis',
+    title: 'World Boss · Kaldera Naga',
+    isBoss: true,
     policy: 'world_boss',
-    maxHp: 1800,
-    atk: 46,
-    def: 20,
-    speed: 5.4,
-    aggroRange: 26,
+    maxHp: 4800,
+    atk: 82,
+    def: 30,
+    speed: 6.6,
+    aggroRange: 30,
     attackRange: 8.5,
-    windupDuration: 0.85,
-    attackCooldown: 2.6,
-    xpReward: 480,
-    goldReward: 320,
+    windupDuration: 0.72,
+    attackCooldown: 1.85,
+    xpReward: 560,
+    goldReward: 380,
     radius: 3.2,
     primaryColor: '#dc2626',
     accentColor: '#fbbf24',
@@ -639,7 +1166,7 @@ export function chooseEnemyIntent(params: {
 
   if (policy === 'ranged_kite') {
     if (distToPlayer < 5.5) return 'retreat';
-    if (distToPlayer <= attackRange && cooldownRemaining <= 0 && hasAttackToken) return 'windup';
+    if (distToPlayer <= attackRange && cooldownRemaining <= 0) return 'windup';
     if (distToPlayer <= attackRange) return 'orbit';
     return 'approach';
   }
@@ -756,6 +1283,209 @@ export const ECHO_DEFINITIONS: Record<'wolf' | 'sentinel' | 'golem' | 'boss', Ec
   },
 };
 
+export const CLASS_ELEMENTS: Record<ClassId, ElementId> = {
+  bladeweaver: 'aero',
+  arcanist: 'arcane',
+  valkyrie: 'solar',
+  shadowblade: 'umbral',
+};
+
+export const ELEMENT_COLORS: Record<ElementId, string> = {
+  aero: '#34d399',
+  arcane: '#a78bfa',
+  solar: '#fbbf24',
+  umbral: '#f43f5e',
+  cryo: '#38bdf8',
+  pyro: '#f97316',
+};
+
+export const ELEMENT_LABELS: Record<ElementId, string> = {
+  aero: 'Aero',
+  arcane: 'Arcane',
+  solar: 'Solar',
+  umbral: 'Umbral',
+  cryo: 'Cryo',
+  pyro: 'Pyro',
+};
+
+export interface ElementalReactionResult {
+  id: ElementReactionId;
+  label: string;
+  damageMultiplier: number;
+  bonusStagger: number;
+  aoeRadius: number;
+  color: string;
+}
+
+export function resolveElementalReaction(
+  primer: ElementId | null | undefined,
+  trigger: ElementId,
+): ElementalReactionResult | null {
+  if (!primer || primer === trigger) return null;
+
+  const has = (el: ElementId) => primer === el || trigger === el;
+  const hasThermalHot = has('solar') || has('pyro');
+
+  if (has('aero')) {
+    return {
+      id: 'tempest_swirl',
+      label: 'TEMPEST SWIRL!',
+      damageMultiplier: 1.45,
+      bonusStagger: 34,
+      aoeRadius: 6.2,
+      color: '#34d399',
+    };
+  }
+
+  if (hasThermalHot && has('cryo')) {
+    return {
+      id: 'melt_cataclysm',
+      label: 'MELT CATACLYSM!',
+      damageMultiplier: 1.75,
+      bonusStagger: 42,
+      aoeRadius: 5.4,
+      color: '#fb923c',
+    };
+  }
+
+  if (hasThermalHot && (has('arcane') || (has('solar') && has('pyro')))) {
+    return {
+      id: 'solar_flare',
+      label: 'SOLAR OVERLOAD!',
+      damageMultiplier: 1.6,
+      bonusStagger: 52,
+      aoeRadius: 5.8,
+      color: '#fbbf24',
+    };
+  }
+
+  return {
+    id: 'eclipse_shatter',
+    label: 'ECLIPSE SHATTER!',
+    damageMultiplier: 1.65,
+    bonusStagger: 46,
+    aoeRadius: 5.5,
+    color: '#c084fc',
+  };
+}
+
+export interface EliteAffixDefinition {
+  id: EliteAffixId;
+  label: string;
+  color: string;
+  hpMult: number;
+  atkMult: number;
+  speedMult: number;
+  rewardMult: number;
+  element: ElementId;
+}
+
+export const ELITE_AFFIX_DEFINITIONS: Record<EliteAffixId, EliteAffixDefinition> = {
+  glacial: {
+    id: 'glacial',
+    label: 'Frost-Aura',
+    color: '#38bdf8',
+    hpMult: 1.75,
+    atkMult: 1.25,
+    speedMult: 1.05,
+    rewardMult: 2.1,
+    element: 'cryo',
+  },
+  emberbrand: {
+    id: 'emberbrand',
+    label: 'Berserker',
+    color: '#f97316',
+    hpMult: 1.65,
+    atkMult: 1.4,
+    speedMult: 1.18,
+    rewardMult: 2.2,
+    element: 'pyro',
+  },
+  voidshield: {
+    id: 'voidshield',
+    label: 'Aether-Shielded',
+    color: '#a855f7',
+    hpMult: 1.9,
+    atkMult: 1.22,
+    speedMult: 1.0,
+    rewardMult: 2.3,
+    element: 'umbral',
+  },
+  stormhaste: {
+    id: 'stormhaste',
+    label: 'Blink-Stalker',
+    color: '#2dd4bf',
+    hpMult: 1.6,
+    atkMult: 1.32,
+    speedMult: 1.3,
+    rewardMult: 2.2,
+    element: 'aero',
+  },
+};
+
+export interface EchoRelicBonuses {
+  echoId: EchoId;
+  level: number;
+  damageMultiplier: number;
+  cooldown: number;
+  staggerDamage: number;
+  radius: number;
+  passiveAtkPct: number;
+  passiveCritBonus: number;
+}
+
+const ECHO_BASE_PASSIVE_ATK_PCT: Record<EchoId, number> = {
+  wolf: 3,
+  sentinel: 4,
+  golem: 5,
+  boss: 7,
+};
+
+export function computeEchoRelicBonuses(echoId: EchoId, rawLevel = 1): EchoRelicBonuses {
+  const safeId: EchoId = echoId in ECHO_DEFINITIONS ? echoId : 'wolf';
+  const def = ECHO_DEFINITIONS[safeId];
+  const parsed = Number.isFinite(rawLevel) ? Math.floor(rawLevel) : 1;
+  const level = Math.max(1, Math.min(5, parsed));
+  const baseAtkPct = ECHO_BASE_PASSIVE_ATK_PCT[safeId];
+
+  return {
+    echoId: safeId,
+    level,
+    damageMultiplier: Math.round(def.damageMultiplier * (1 + (level - 1) * 0.12) * 100) / 100,
+    cooldown: Math.round(def.cooldown * (1 - (level - 1) * 0.05) * 100) / 100,
+    staggerDamage: Math.round(def.staggerDamage * (1 + (level - 1) * 0.1)),
+    radius: def.radius,
+    passiveAtkPct: (level - 1) * 3 + baseAtkPct,
+    passiveCritBonus: Math.round(level * 0.02 * 1000) / 1000,
+  };
+}
+
+export const ABYSS_RANK_ORDER: Record<AbyssRank, number> = {
+  C: 1,
+  B: 2,
+  A: 3,
+  S: 4,
+  SSS: 5,
+};
+
+export function computeAbyssRank(params: {
+  cleared: boolean;
+  elapsedSeconds: number;
+  deaths?: number;
+}): { rank: AbyssRank; goldReward: number; xpReward: number } {
+  if (!params.cleared) {
+    return { rank: 'C', goldReward: 60, xpReward: 90 };
+  }
+  const elapsed = Math.max(0, Number(params.elapsedSeconds) || 0);
+  const deaths = Math.max(0, Math.floor(Number(params.deaths) || 0));
+  const t = elapsed + deaths * 20;
+  if (t <= 85) return { rank: 'SSS', goldReward: 620, xpReward: 850 };
+  if (t <= 120) return { rank: 'S', goldReward: 460, xpReward: 640 };
+  if (t <= 155) return { rank: 'A', goldReward: 340, xpReward: 480 };
+  if (t <= 185) return { rank: 'B', goldReward: 240, xpReward: 340 };
+  return { rank: 'C', goldReward: 150, xpReward: 220 };
+}
+
 export interface SquadPresetMember {
   name: string;
   classId: ClassId;
@@ -767,6 +1497,9 @@ const RESONATOR_ALLY_PRESETS: Record<ClassId, SquadPresetMember> = {
     name: 'Kaelen',
     classId: 'bladeweaver',
     appearance: {
+      gender: 'male',
+      modelFormat: 'vrm',
+      vrmTintEnabled: true,
       hairStyle: 'spiky',
       hairColor: '#1a243b',
       hairHighlight: '#38bdf8',
@@ -786,16 +1519,19 @@ const RESONATOR_ALLY_PRESETS: Record<ClassId, SquadPresetMember> = {
     name: 'Lyra',
     classId: 'arcanist',
     appearance: {
+      gender: 'female',
+      modelFormat: 'vrm',
+      vrmTintEnabled: true,
       hairStyle: 'flowing',
-      hairColor: '#e2e8f0',
-      hairHighlight: '#c084fc',
+      hairColor: '#d946ef',
+      hairHighlight: '#67e8f9',
       eyeStyle: 'mystic',
-      eyeColor: '#a78bfa',
+      eyeColor: '#e879f9',
       skinTone: '#ffead8',
       outfitStyle: 'arcanerobe',
-      primaryColor: '#2e1d4a',
-      secondaryColor: '#e9d5ff',
-      accessory: 'halo',
+      primaryColor: '#311b6b',
+      secondaryColor: '#a78bfa',
+      accessory: 'wings',
       auraColor: '#c084fc',
       heightScale: 0.98,
       buildScale: 0.94,
@@ -805,17 +1541,20 @@ const RESONATOR_ALLY_PRESETS: Record<ClassId, SquadPresetMember> = {
     name: 'Aurelia',
     classId: 'valkyrie',
     appearance: {
+      gender: 'female',
+      modelFormat: 'vrm',
+      vrmTintEnabled: true,
       hairStyle: 'ponytail',
-      hairColor: '#f5d0a9',
+      hairColor: '#f1f5f9',
       hairHighlight: '#fde047',
       eyeStyle: 'bright',
       eyeColor: '#f59e0b',
       skinTone: '#fde0c8',
       outfitStyle: 'skyknight',
-      primaryColor: '#7c1d2e',
+      primaryColor: '#f8f4e6',
       secondaryColor: '#fbbf24',
-      accessory: 'wings',
-      auraColor: '#f59e0b',
+      accessory: 'halo',
+      auraColor: '#fbbf24',
       heightScale: 1.04,
       buildScale: 1.0,
     },
@@ -824,6 +1563,9 @@ const RESONATOR_ALLY_PRESETS: Record<ClassId, SquadPresetMember> = {
     name: 'Kuro',
     classId: 'shadowblade',
     appearance: {
+      gender: 'male',
+      modelFormat: 'vrm',
+      vrmTintEnabled: true,
       hairStyle: 'crest',
       hairColor: '#0f172a',
       hairHighlight: '#fb7185',
@@ -881,22 +1623,35 @@ export function computeParryResult(
   };
 }
 
-export function sanitizeAppearance(app: CharacterAppearance): CharacterAppearance {
-  const clampScale = (v: number) => Math.round(Math.min(1.2, Math.max(0.85, Number(v) || 1)) * 100) / 100;
-  const safeHex = (v: string, fallback: string) => (/^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback);
+const VALID_HAIR_STYLES = new Set(['spiky', 'flowing', 'twintails', 'ponytail', 'bob', 'crest']);
+const VALID_EYE_STYLES = new Set(['sharp', 'bright', 'calm', 'mystic']);
+const VALID_OUTFIT_STYLES = new Set(['skyknight', 'ronin', 'arcanerobe', 'shadowcloak']);
+const VALID_ACCESSORIES = new Set(['none', 'wings', 'cape', 'halo', 'scarf', 'nekomimi']);
+
+export function sanitizeAppearance(app: Partial<CharacterAppearance> | null | undefined): CharacterAppearance {
+  const raw = app && typeof app === 'object' ? app : {};
+  const clampScale = (v: unknown) => Math.round(Math.min(1.2, Math.max(0.85, Number(v) || 1)) * 100) / 100;
+  const safeHex = (v: unknown, fallback: string) =>
+    typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fallback;
+  const pickEnum = <T extends string>(val: unknown, valid: Set<string>, fallback: T): T =>
+    typeof val === 'string' && valid.has(val) ? (val as T) : fallback;
+
   return {
-    hairStyle: app.hairStyle,
-    hairColor: safeHex(app.hairColor, '#1f2b4d'),
-    hairHighlight: safeHex(app.hairHighlight, '#5ec8ff'),
-    eyeStyle: app.eyeStyle,
-    eyeColor: safeHex(app.eyeColor, '#38bdf8'),
-    skinTone: safeHex(app.skinTone, '#fde0c8'),
-    outfitStyle: app.outfitStyle,
-    primaryColor: safeHex(app.primaryColor, '#1e3a5f'),
-    secondaryColor: safeHex(app.secondaryColor, '#e5b869'),
-    accessory: app.accessory,
-    auraColor: safeHex(app.auraColor, '#38bdf8'),
-    heightScale: clampScale(app.heightScale),
-    buildScale: clampScale(app.buildScale),
+    gender: raw.gender === 'male' ? 'male' : 'female',
+    modelFormat: raw.modelFormat === 'glb' ? 'glb' : 'vrm',
+    vrmTintEnabled: Boolean(raw.vrmTintEnabled),
+    hairStyle: pickEnum(raw.hairStyle, VALID_HAIR_STYLES, 'spiky'),
+    hairColor: safeHex(raw.hairColor, '#1f2b4d'),
+    hairHighlight: safeHex(raw.hairHighlight, '#5ec8ff'),
+    eyeStyle: pickEnum(raw.eyeStyle, VALID_EYE_STYLES, 'sharp'),
+    eyeColor: safeHex(raw.eyeColor, '#38bdf8'),
+    skinTone: safeHex(raw.skinTone, '#fde0c8'),
+    outfitStyle: pickEnum(raw.outfitStyle, VALID_OUTFIT_STYLES, 'skyknight'),
+    primaryColor: safeHex(raw.primaryColor, '#1e3a5f'),
+    secondaryColor: safeHex(raw.secondaryColor, '#e5b869'),
+    accessory: pickEnum(raw.accessory, VALID_ACCESSORIES, 'cape'),
+    auraColor: safeHex(raw.auraColor, '#38bdf8'),
+    heightScale: clampScale(raw.heightScale),
+    buildScale: clampScale(raw.buildScale),
   };
 }

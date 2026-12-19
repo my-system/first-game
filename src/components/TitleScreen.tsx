@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { LogIn, LogOut, Play, Sparkles, UserCheck } from 'lucide-react';
+import { LogIn, LogOut, Maximize2, Play, Sparkles, UserCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { CharacterProfile } from '../types/game';
 import { CLASS_DEFINITIONS } from '../game/combatMath';
@@ -9,6 +9,8 @@ interface TitleScreenProps {
   character: CharacterProfile;
   user: User | null;
   authLoading: boolean;
+  isMobileUi?: boolean;
+  onToggleFullscreen?: () => void;
   onStart: () => void;
   onOpenCustomize: () => void;
   onGoogleSignIn: () => void;
@@ -19,6 +21,8 @@ export function TitleScreen({
   character,
   user,
   authLoading,
+  isMobileUi = false,
+  onToggleFullscreen,
   onStart,
   onOpenCustomize,
   onGoogleSignIn,
@@ -40,7 +44,7 @@ export function TitleScreen({
   const cls = CLASS_DEFINITIONS[character.classId];
 
   return (
-    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between">
+    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between overflow-hidden">
       {/* Measured directional scrim over left third so live 3D Sanctuary & Aether Spire shine on the right */}
       <div
         className="absolute inset-y-0 left-0 w-full md:w-[58%] pointer-events-none"
@@ -50,8 +54,28 @@ export function TitleScreen({
         }}
       />
 
-      {/* Top safe margin: quiet account bar on top-right */}
-      <div className="relative z-10 flex items-center justify-end px-6 pt-5 sm:px-10 sm:pt-7">
+      {/* Top safe margin: mobile landscape badge + quiet account bar on top-right */}
+      <div
+        className={`relative z-10 flex items-center justify-between gap-3 ${
+          isMobileUi ? 'px-4 pt-3' : 'px-6 pt-5 sm:px-10 sm:pt-7'
+        }`}
+      >
+        <div>
+          {isMobileUi ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleFullscreen?.();
+              }}
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0c1b33]/90 hover:bg-[#142c52] border border-[#38bdf8]/50 text-[11px] font-display font-bold text-[#bae6fd] shadow-md transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5 text-[#38bdf8]" />
+              <span>Mode Landscape &amp; Layar Penuh Otomatis</span>
+            </button>
+          ) : null}
+        </div>
+
         <div className="pointer-events-auto flex items-center gap-3 text-sm text-[#e8e3d8]">
           {user ? (
             <>
@@ -76,7 +100,9 @@ export function TitleScreen({
               type="button"
               onClick={onGoogleSignIn}
               disabled={authLoading}
-              className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0d1526]/90 border border-[#d4af72]/40 text-xs sm:text-sm font-semibold text-[#f5f3ef] hover:bg-[#172542] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className={`pointer-events-auto inline-flex items-center gap-2 rounded-lg bg-[#0d1526]/90 border border-[#d4af72]/40 font-semibold text-[#f5f3ef] hover:bg-[#172542] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isMobileUi ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-xs sm:text-sm'
+              }`}
             >
               <LogIn className="w-4 h-4 text-[#e8c584]" />
               {authLoading ? 'Menghubungkan...' : 'Masuk Google (Cloud Save)'}
@@ -86,10 +112,18 @@ export function TitleScreen({
       </div>
 
       {/* Main Left-Third Title Lockup & Menu */}
-      <div className="relative z-10 px-6 sm:px-12 lg:px-16 my-auto max-w-xl">
+      <div
+        className={`relative z-10 my-auto max-w-xl ${
+          isMobileUi ? 'px-5 scale-[0.92] origin-left' : 'px-6 sm:px-12 lg:px-16'
+        }`}
+      >
         <AetheriaTitleEmblem />
 
-        <div className="mt-5 flex items-center gap-2.5 text-sm text-[#e6dfd1] hud-text-stroke">
+        <div
+          className={`${
+            isMobileUi ? 'mt-3' : 'mt-5'
+          } flex items-center gap-2.5 text-sm text-[#e6dfd1] hud-text-stroke`}
+        >
           <ClassCrestIcon classId={character.classId} className="w-5 h-5" />
           <span className="font-semibold text-white">{character.name}</span>
           <span aria-hidden="true" className="text-[#d4af72]">
@@ -102,7 +136,11 @@ export function TitleScreen({
           <span className="font-mono-num text-[#e8c584]">Lv. {character.level}</span>
         </div>
 
-        <div className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pointer-events-auto">
+        <div
+          className={`${
+            isMobileUi ? 'mt-4 flex-row' : 'mt-7 flex-col sm:flex-row'
+          } flex items-stretch sm:items-center gap-3 pointer-events-auto`}
+        >
           <button
             type="button"
             data-start="true"
@@ -110,7 +148,9 @@ export function TitleScreen({
               e.currentTarget.blur();
               onStart();
             }}
-            className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-lg bg-[#d4af72] hover:bg-[#e5c489] active:scale-[0.99] text-[#0b1220] font-display font-bold text-base tracking-wide shadow-[0_6px_22px_rgba(0,0,0,0.45)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className={`inline-flex items-center justify-center gap-2.5 rounded-lg bg-[#d4af72] hover:bg-[#e5c489] active:scale-[0.99] text-[#0b1220] font-display font-bold tracking-wide shadow-[0_6px_22px_rgba(0,0,0,0.45)] transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              isMobileUi ? 'px-5 py-2.5 text-sm' : 'px-7 py-3.5 text-base'
+            }`}
           >
             <Play className="w-5 h-5 fill-current" />
             Mulai Petualangan
@@ -122,7 +162,9 @@ export function TitleScreen({
               e.currentTarget.blur();
               onOpenCustomize();
             }}
-            className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-lg bg-[#101a2e]/92 hover:bg-[#192847] border border-[#d4af72]/45 text-[#f5f3ef] font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className={`inline-flex items-center justify-center gap-2 rounded-lg bg-[#101a2e]/92 hover:bg-[#192847] border border-[#d4af72]/45 text-[#f5f3ef] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isMobileUi ? 'px-4 py-2.5 text-xs' : 'px-5 py-3.5 text-sm'
+            }`}
           >
             <Sparkles className="w-4 h-4 text-[#38bdf8]" />
             Kustomisasi Karakter
@@ -131,9 +173,11 @@ export function TitleScreen({
       </div>
 
       {/* Bottom safe margin: single flat borderless inline control hint */}
-      <div className="relative z-10 px-6 pb-5 sm:px-12 sm:pb-7">
+      <div className={`relative z-10 ${isMobileUi ? 'px-5 pb-2.5' : 'px-6 pb-5 sm:px-12 sm:pb-7'}`}>
         <p className="text-xs sm:text-sm text-[#dbe7f5]/90 hud-text-stroke truncate">
-          WASD Gerak · Spasi Lompat/Glide · Klik/J Kombo &amp; Parry · K Heavy/Forte · 1-3 Skill · Q Echo · Z Tukar Tim · R Overdrive · Shift Hindar
+          {isMobileUi
+            ? 'Analog Kiri Gerak · Geser Kanan Kamera · Tap Tombol Skill, Dodge, Glide & QTE Tim'
+            : 'WASD Gerak · Spasi Lompat/Glide · Klik/J Kombo & Parry · K Heavy/Forte · 1-3 Skill · Q Echo · Z Tukar Tim · R Overdrive · Shift Hindar'}
         </p>
       </div>
     </div>

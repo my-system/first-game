@@ -28,14 +28,69 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { applyGuildXp, sanitizeAppearance, validateCharacterName, validateGuildInput } from '../game/combatMath';
-import type {
-  CharacterProfile,
-  EmblemIconId,
-  GuildInfo,
-  GuildMember,
-  GuildMessage,
-  GuildRole,
+import {
+  DEFAULT_CHARACTER,
+  type AbyssRank,
+  type CharacterProfile,
+  type ClassId,
+  type EchoId,
+  type EchoRelicProgress,
+  type EmblemIconId,
+  type GuildInfo,
+  type GuildMember,
+  type GuildMessage,
+  type GuildRole,
 } from '../types/game';
+
+const VALID_CLASS_IDS = new Set<ClassId>(['bladeweaver', 'arcanist', 'valkyrie', 'shadowblade']);
+const VALID_ECHO_IDS = new Set<EchoId>(['wolf', 'sentinel', 'golem', 'boss']);
+const VALID_ABYSS_RANKS = new Set<AbyssRank>(['C', 'B', 'A', 'S', 'SSS']);
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const EMAIL_SCRUB_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+    return fallback;
+  }
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function hydrateStringIdList(raw: unknown, maxItems: number, fallback: string[]): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string' && SAFE_ID_RE.test(item) && !seen.has(item)) {
+      seen.add(item);
+      valid.push(item);
+      if (valid.length >= maxItems) break;
+    }
+  }
+  return valid;
+}
+
+function hydrateEchoRelics(raw: unknown): EchoRelicProgress {
+  const defaultRelics: EchoRelicProgress = { ...(DEFAULT_CHARACTER.echoRelics ?? { wolf: 1 }) };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaultRelics;
+  }
+  const record = raw as Record<string, unknown>;
+  const hydrated: EchoRelicProgress = {};
+  let count = 0;
+  for (const echoId of VALID_ECHO_IDS) {
+    const val = record[echoId];
+    if (val !== undefined && val !== null && val !== '' && typeof val !== 'boolean') {
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 1) {
+        hydrated[echoId] = Math.max(1, Math.min(5, Math.floor(n)));
+        count += 1;
+      }
+    }
+  }
+  return count > 0 ? hydrated : defaultRelics;
+}
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -57,13 +112,11 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
     providerInfo?: {
       providerId?: string | null;
-      email?: string | null;
     }[];
   };
 }
@@ -73,18 +126,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage.replace(EMAIL_SCRUB_RE, '[REDACTED]'),
     authInfo: {
       userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
       providerInfo:
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
-          email: provider.email,
         })) || [],
     },
     operationType,
@@ -124,20 +176,57 @@ export async function loadCharacterFromCloud(uid: string): Promise<CharacterProf
     const snap = await getDoc(doc(db, 'characters', uid));
     if (!snap.exists()) return null;
     const data = snap.data();
-    return {
+
+    const nameCheck =
+      typeof data.name === 'string' ? validateCharacterName(data.name) : { valid: false, sanitized: '' };
+    const safeName = nameCheck.valid ? nameCheck.sanitized : DEFAULT_CHARACTER.name;
+    const safeClassId: ClassId =
+      typeof data.classId === 'string' && VALID_CLASS_IDS.has(data.classId as ClassId)
+        ? (data.classId as ClassId)
+        : DEFAULT_CHARACTER.classId;
+    const safeGuildId =
+      typeof data.guildId === 'string' && (data.guildId === '' || SAFE_ID_RE.test(data.guildId))
+        ? data.guildId
+        : DEFAULT_CHARACTER.guildId;
+
+    const defaultWaypoints = DEFAULT_CHARACTER.unlockedWaypoints ?? ['wp_sanctuary'];
+    const parsedWaypoints = hydrateStringIdList(data.unlockedWaypoints, 16, defaultWaypoints);
+    const unlockedWaypoints = parsedWaypoints.length > 0 ? parsedWaypoints : [...defaultWaypoints];
+
+    const equippedEchoId: EchoId =
+      typeof data.equippedEchoId === 'string' && VALID_ECHO_IDS.has(data.equippedEchoId as EchoId)
+        ? (data.equippedEchoId as EchoId)
+        : (DEFAULT_CHARACTER.equippedEchoId ?? 'wolf');
+
+    const bestAbyssRank: AbyssRank | undefined =
+      typeof data.bestAbyssRank === 'string' && VALID_ABYSS_RANKS.has(data.bestAbyssRank as AbyssRank)
+        ? (data.bestAbyssRank as AbyssRank)
+        : DEFAULT_CHARACTER.bestAbyssRank;
+
+    const profile: CharacterProfile = {
       ownerId: uid,
-      name: String(data.name || 'Kaelen'),
-      classId: data.classId || 'bladeweaver',
-      level: Number(data.level || 1),
-      xp: Number(data.xp || 0),
-      gold: Number(data.gold || 0),
-      bossKills: Number(data.bossKills || 0),
-      guildId: String(data.guildId || ''),
-      weaponLevel: 1,
-      armorLevel: 1,
-      chestsOpened: [],
+      name: safeName,
+      classId: safeClassId,
+      level: clampInt(data.level, 1, 99, DEFAULT_CHARACTER.level),
+      xp: clampInt(data.xp, 0, 9999999, DEFAULT_CHARACTER.xp),
+      gold: clampInt(data.gold, 0, 99999999, DEFAULT_CHARACTER.gold),
+      bossKills: clampInt(data.bossKills, 0, 999999, DEFAULT_CHARACTER.bossKills),
+      guildId: safeGuildId,
+      weaponLevel: clampInt(data.weaponLevel, 1, 20, DEFAULT_CHARACTER.weaponLevel),
+      armorLevel: clampInt(data.armorLevel, 1, 20, DEFAULT_CHARACTER.armorLevel),
+      chestsOpened: hydrateStringIdList(data.chestsOpened, 64, DEFAULT_CHARACTER.chestsOpened),
+      unlockedWaypoints,
+      echoRelics: hydrateEchoRelics(data.echoRelics),
+      equippedEchoId,
+      abyssClears: clampInt(data.abyssClears, 0, 999999, DEFAULT_CHARACTER.abyssClears ?? 0),
       appearance: sanitizeAppearance(data.appearance),
     };
+
+    if (bestAbyssRank) {
+      profile.bestAbyssRank = bestAbyssRank;
+    }
+
+    return profile;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -150,20 +239,33 @@ export async function saveCharacterToCloud(uid: string, profile: CharacterProfil
     throw new Error(nameCheck.error || 'Nama karakter tidak valid.');
   }
 
+  const safeClassId: ClassId = VALID_CLASS_IDS.has(profile.classId)
+    ? profile.classId
+    : DEFAULT_CHARACTER.classId;
+  const safeGuildId =
+    typeof profile.guildId === 'string' && (profile.guildId === '' || SAFE_ID_RE.test(profile.guildId))
+      ? profile.guildId
+      : '';
+  const safeLevel = clampInt(profile.level, 1, 99, 1);
+  const safeXp = clampInt(profile.xp, 0, 9999999, 0);
+  const safeGold = clampInt(profile.gold, 0, 99999999, 0);
+  const safeBossKills = clampInt(profile.bossKills, 0, 999999, 0);
+
   const ref = doc(db, 'characters', uid);
   const appearance = sanitizeAppearance(profile.appearance);
   try {
     const existingSnap = await getDoc(ref);
+    // Deliberately write ONLY the exact 11 core keys so an un-redeployed remote Firestore ruleset NEVER throws PERMISSION_DENIED
     if (!existingSnap.exists()) {
       await setDoc(ref, {
         ownerId: uid,
         name: nameCheck.sanitized,
-        classId: profile.classId,
-        level: Math.max(1, Math.min(99, Math.floor(profile.level))),
-        xp: Math.max(0, Math.floor(profile.xp)),
-        gold: Math.max(0, Math.floor(profile.gold)),
-        bossKills: Math.max(0, Math.floor(profile.bossKills)),
-        guildId: profile.guildId || '',
+        classId: safeClassId,
+        level: safeLevel,
+        xp: safeXp,
+        gold: safeGold,
+        bossKills: safeBossKills,
+        guildId: safeGuildId,
         appearance,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -171,12 +273,12 @@ export async function saveCharacterToCloud(uid: string, profile: CharacterProfil
     } else {
       await updateDoc(ref, {
         name: nameCheck.sanitized,
-        classId: profile.classId,
-        level: Math.max(1, Math.min(99, Math.floor(profile.level))),
-        xp: Math.max(0, Math.floor(profile.xp)),
-        gold: Math.max(0, Math.floor(profile.gold)),
-        bossKills: Math.max(0, Math.floor(profile.bossKills)),
-        guildId: profile.guildId || '',
+        classId: safeClassId,
+        level: safeLevel,
+        xp: safeXp,
+        gold: safeGold,
+        bossKills: safeBossKills,
+        guildId: safeGuildId,
         appearance,
         updatedAt: serverTimestamp(),
       });
