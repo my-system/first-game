@@ -7,17 +7,74 @@ let sharedToonGradient: THREE.DataTexture | null = null;
 const gltfLoader = new GLTFLoader();
 const fbxLoader = new FBXLoader();
 const textureLoader = new THREE.TextureLoader();
+textureLoader.setCrossOrigin('anonymous');
 const gltfCache = new Map<string, Promise<GLTF | null>>();
 const fbxCache = new Map<string, Promise<THREE.Group | null>>();
 
-async function assetExists(url: string): Promise<boolean> {
-  try {
-    const res = await fetch(url, { method: 'HEAD' });
-    const contentType = res.headers.get('content-type') || '';
-    return res.ok && !contentType.includes('text/html');
-  } catch {
-    return false;
+const GITHUB_RAW_PUBLIC_BASE = 'https://raw.githubusercontent.com/my-system/first-game/main/public';
+
+const GITHUB_BUNDLED_ASSET_PATHS = new Set<string>([
+  '/models/aetheria_ruin_pillar.glb',
+  '/models/aetheria_tree.glb',
+  '/models/boss_colossus.glb',
+  '/models/boss_frostfang.glb',
+  '/models/boss_ignis.glb',
+  '/models/character.glb',
+  '/models/character_male.glb',
+  '/models/mocap_attack.fbx',
+  '/models/mocap_dash.fbx',
+  '/models/mocap_idle.fbx',
+  '/models/mocap_jump.fbx',
+  '/models/mocap_run.fbx',
+  '/models/mocap_skill.fbx',
+  '/models/mocap_stand_idle.fbx',
+  '/models/skill_meteor_blade.glb',
+  '/models/sword.glb',
+]);
+
+function canFallbackToGithubRaw(url: string): boolean {
+  return url.startsWith('/') && !url.startsWith('//') && GITHUB_BUNDLED_ASSET_PATHS.has(url);
+}
+
+function hasGlbMagic(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 4) return false;
+  const b = new Uint8Array(buf, 0, 4);
+  return b[0] === 0x67 && b[1] === 0x6c && b[2] === 0x54 && b[3] === 0x46;
+}
+
+function isLikelyHtmlFallback(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 4) return true;
+  const head = new TextDecoder('utf-8', { fatal: false })
+    .decode(new Uint8Array(buf, 0, Math.min(64, buf.byteLength)))
+    .trimStart()
+    .toLowerCase();
+  return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('<head');
+}
+
+async function fetchBinaryAssetWithFallback(
+  url: string,
+  validator: (buf: ArrayBuffer) => boolean,
+): Promise<ArrayBuffer | null> {
+  const tryOne = async (candidate: string): Promise<ArrayBuffer | null> => {
+    try {
+      const res = await fetch(candidate);
+      if (!res.ok) return null;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) return null;
+      const buf = await res.arrayBuffer();
+      return validator(buf) ? buf : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const localBuf = await tryOne(url);
+  if (localBuf) return localBuf;
+
+  if (canFallbackToGithubRaw(url)) {
+    return tryOne(`${GITHUB_RAW_PUBLIC_BASE}${url}`);
   }
+  return null;
 }
 
 /**
@@ -146,7 +203,7 @@ export function normalizeModelToGround(root: THREE.Object3D, targetHeight?: numb
 }
 
 /**
- * Safely loads a GLB/GLTF asset from public/models/ with caching.
+ * Safely loads a GLB/GLTF asset from public/models/ with caching and GitHub Raw CDN fallback.
  * Returns null silently if the file is not present yet (e.g. 404 or HTML fallback).
  */
 export function loadGlbSafe(url: string): Promise<GLTF | null> {
@@ -155,10 +212,9 @@ export function loadGlbSafe(url: string): Promise<GLTF | null> {
 
   const promise = (async () => {
     try {
-      if (!(await assetExists(url))) {
-        return null;
-      }
-      const gltf = await gltfLoader.loadAsync(url);
+      const buf = await fetchBinaryAssetWithFallback(url, hasGlbMagic);
+      if (!buf) return null;
+      const gltf = await gltfLoader.parseAsync(buf, '');
       return gltf;
     } catch {
       return null;
@@ -170,7 +226,7 @@ export function loadGlbSafe(url: string): Promise<GLTF | null> {
 }
 
 /**
- * Safely loads an FBX asset (e.g., Mixamo rigged character/animations) with caching.
+ * Safely loads an FBX asset (e.g., Mixamo rigged character/animations) with caching and GitHub Raw CDN fallback.
  * Returns null silently if the file is not present yet.
  */
 export function loadFbxSafe(url: string): Promise<THREE.Group | null> {
@@ -179,10 +235,9 @@ export function loadFbxSafe(url: string): Promise<THREE.Group | null> {
 
   const promise = (async () => {
     try {
-      if (!(await assetExists(url))) {
-        return null;
-      }
-      const fbx = await fbxLoader.loadAsync(url);
+      const buf = await fetchBinaryAssetWithFallback(url, (b) => b.byteLength > 16 && !isLikelyHtmlFallback(b));
+      if (!buf) return null;
+      const fbx = fbxLoader.parse(buf, '');
       return fbx;
     } catch {
       return null;
@@ -201,18 +256,23 @@ export async function loadColorTextureSafe(
   url: string,
   flipY = true,
 ): Promise<THREE.Texture | null> {
-  try {
-    if (!(await assetExists(url))) {
+  const tryLoad = async (candidate: string): Promise<THREE.Texture | null> => {
+    try {
+      const tex = await textureLoader.loadAsync(candidate);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = flipY;
+      tex.needsUpdate = true;
+      return tex;
+    } catch {
       return null;
     }
-    const tex = await textureLoader.loadAsync(url);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.flipY = flipY;
-    tex.needsUpdate = true;
-    return tex;
-  } catch {
-    return null;
+  };
+  const primary = await tryLoad(url);
+  if (primary) return primary;
+  if (canFallbackToGithubRaw(url)) {
+    return tryLoad(`${GITHUB_RAW_PUBLIC_BASE}${url}`);
   }
+  return null;
 }
 
 /**
@@ -237,19 +297,24 @@ export async function loadSeamlessTextureSafe(
   repeatY = 24,
   maxAnisotropy = 8,
 ): Promise<THREE.Texture | null> {
-  try {
-    if (!(await assetExists(url))) {
+  const tryLoad = async (candidate: string): Promise<THREE.Texture | null> => {
+    try {
+      const tex = await textureLoader.loadAsync(candidate);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(repeatX, repeatY);
+      tex.anisotropy = maxAnisotropy;
+      tex.needsUpdate = true;
+      return tex;
+    } catch {
       return null;
     }
-    const tex = await textureLoader.loadAsync(url);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(repeatX, repeatY);
-    tex.anisotropy = maxAnisotropy;
-    tex.needsUpdate = true;
-    return tex;
-  } catch {
-    return null;
+  };
+  const primary = await tryLoad(url);
+  if (primary) return primary;
+  if (canFallbackToGithubRaw(url)) {
+    return tryLoad(`${GITHUB_RAW_PUBLIC_BASE}${url}`);
   }
+  return null;
 }

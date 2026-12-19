@@ -166,6 +166,29 @@ export async function validateCustomVrmFile(
   return { valid: true };
 }
 
+const GITHUB_RAW_PUBLIC_BASE = 'https://raw.githubusercontent.com/my-system/first-game/main/public';
+
+async function tryFetchValidVrmBytes(candidateUrl: string, isBlobUrl: boolean): Promise<ArrayBuffer | null> {
+  try {
+    const res = await fetch(candidateUrl);
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!isBlobUrl && contentType.includes('text/html')) {
+      return null;
+    }
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_CUSTOM_VRM_BYTES) {
+      return null;
+    }
+    if (!hasValidGlbMagicHeader(new Uint8Array(buf, 0, 4))) {
+      return null;
+    }
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchVrmBuffer(url: string): Promise<ArrayBuffer | null> {
   const isBlobUrl = url.startsWith('blob:');
   if (!isBlobUrl) {
@@ -174,31 +197,15 @@ async function fetchVrmBuffer(url: string): Promise<ArrayBuffer | null> {
   }
 
   const promise = (async () => {
-    try {
-      if (!isBlobUrl) {
-        const head = await fetch(url, { method: 'HEAD' });
-        const contentType = (head.headers.get('content-type') || '').toLowerCase();
-        if (!head.ok || contentType.includes('text/html')) {
-          return null;
-        }
-      }
-      const res = await fetch(url);
-      if (!res.ok) return null;
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (!isBlobUrl && contentType.includes('text/html')) {
-        return null;
-      }
-      const buf = await res.arrayBuffer();
-      if (buf.byteLength === 0 || buf.byteLength > MAX_CUSTOM_VRM_BYTES) {
-        return null;
-      }
-      if (!hasValidGlbMagicHeader(new Uint8Array(buf, 0, 4))) {
-        return null;
-      }
-      return buf;
-    } catch {
-      return null;
+    const primary = await tryFetchValidVrmBytes(url, isBlobUrl);
+    if (primary) return primary;
+
+    // Fallback to GitHub Raw CDN for built-in relative /models/*.vrm assets when sandboxed
+    // preview environments (e.g., Google AI Studio) omit .vrm binary files from workspace sync.
+    if (!isBlobUrl && url.startsWith('/') && !url.startsWith('//')) {
+      return tryFetchValidVrmBytes(`${GITHUB_RAW_PUBLIC_BASE}${url}`, false);
     }
+    return null;
   })();
 
   if (!isBlobUrl) {

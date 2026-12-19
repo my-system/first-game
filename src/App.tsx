@@ -87,6 +87,8 @@ const STORAGE_CHAR_KEY = 'aetheria_character_v1';
 const STORAGE_GUILD_KEY = 'aetheria_local_guild_v1';
 const STORAGE_GUILD_MSGS_KEY = 'aetheria_local_guild_msgs_v1';
 const STORAGE_QUALITY_KEY = 'aetheria_graphics_quality_v1';
+const STORAGE_VRM_MIGRATED_KEY = 'aetheria_vrm_default_v2';
+const STORAGE_CLOUD_VRM_MIGRATED_KEY = 'aetheria_cloud_vrm_v2';
 
 interface NavigatorWithMemory extends Navigator {
   deviceMemory?: number;
@@ -211,9 +213,20 @@ function hydrateCharacterDefaults(raw: Partial<CharacterProfile> | null | undefi
 function loadInitialCharacter(): CharacterProfile {
   try {
     const raw = localStorage.getItem(STORAGE_CHAR_KEY);
-    if (!raw) return hydrateCharacterDefaults(DEFAULT_CHARACTER);
+    if (!raw) {
+      localStorage.setItem(STORAGE_VRM_MIGRATED_KEY, '1');
+      return hydrateCharacterDefaults(DEFAULT_CHARACTER);
+    }
     const parsed = JSON.parse(raw) as Partial<CharacterProfile>;
-    return hydrateCharacterDefaults(parsed);
+    const hydrated = hydrateCharacterDefaults(parsed);
+    if (!localStorage.getItem(STORAGE_VRM_MIGRATED_KEY)) {
+      localStorage.setItem(STORAGE_VRM_MIGRATED_KEY, '1');
+      hydrated.appearance = {
+        ...hydrated.appearance,
+        modelFormat: 'vrm',
+      };
+    }
+    return hydrated;
   } catch {
     return hydrateCharacterDefaults(DEFAULT_CHARACTER);
   }
@@ -499,6 +512,20 @@ export default function App() {
             bestAbyssRank: mergedBestRank,
             abyssClears: Math.max(cloudChar.abyssClears ?? 0, local.abyssClears ?? 0),
           });
+          try {
+            if (!localStorage.getItem(STORAGE_CLOUD_VRM_MIGRATED_KEY)) {
+              localStorage.setItem(STORAGE_CLOUD_VRM_MIGRATED_KEY, '1');
+              if (hydratedCloud.appearance.modelFormat !== 'vrm') {
+                hydratedCloud.appearance = {
+                  ...hydratedCloud.appearance,
+                  modelFormat: 'vrm',
+                };
+                void saveCharacterToCloud(firebaseUser.uid, hydratedCloud).catch(() => {});
+              }
+            }
+          } catch {
+            // ignore storage errors
+          }
           setCharacter(hydratedCloud);
           engineRef.current?.updateProfile(hydratedCloud, guildRef.current?.level || 0);
           if (hydratedCloud.guildId) {
