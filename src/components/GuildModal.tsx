@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Award, Crown, LogOut, Plus, Send, Shield, Users, X } from 'lucide-react';
+import { Award, Crown, LogIn, LogOut, Plus, Send, Shield, Users, X } from 'lucide-react';
 import type {
   CharacterProfile,
   EmblemIconId,
@@ -17,7 +17,9 @@ interface GuildModalProps {
   messages: GuildMessage[];
   directoryGuilds: GuildInfo[];
   isCloudSignedIn: boolean;
+  authLoading?: boolean;
   currentUid: string;
+  onGoogleSignIn?: () => void;
   onCreateGuild: (payload: {
     name: string;
     tag: string;
@@ -50,7 +52,9 @@ export function GuildModal({
   messages,
   directoryGuilds,
   isCloudSignedIn,
+  authLoading = false,
   currentUid,
+  onGoogleSignIn,
   onCreateGuild,
   onJoinGuild,
   onLeaveGuild,
@@ -145,14 +149,27 @@ export function GuildModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup Balai Guild"
-            className="p-2 rounded-lg bg-[#16233b] hover:bg-[#223454] text-[#cbd5e1] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {!isCloudSignedIn && onGoogleSignIn ? (
+              <button
+                type="button"
+                onClick={onGoogleSignIn}
+                disabled={authLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16233b] hover:bg-[#223454] border border-[#d4af72]/45 text-xs font-semibold text-[#f5f3ef] disabled:opacity-60 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#e8c584]" />
+                {authLoading ? 'Menghubungkan...' : 'Masuk Google'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup Balai Guild"
+              className="p-2 rounded-lg bg-[#16233b] hover:bg-[#223454] text-[#cbd5e1] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

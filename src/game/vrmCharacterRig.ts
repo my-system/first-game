@@ -25,6 +25,12 @@ import {
   applyJobCombatChoreography,
   type HumanoidChoreographyTargets,
 } from './jobCombatChoreography';
+import {
+  appendCacheBustIfNeeded,
+  getAssetLoaderMode,
+  recordAssetFetch,
+  setActivePlayerRigDiagnostic,
+} from './assetLoaderDiagnostics';
 
 export interface VrmMocapClipSet {
   standIdle?: THREE.Group | null;
@@ -168,43 +174,172 @@ export async function validateCustomVrmFile(
 
 const GITHUB_RAW_PUBLIC_BASE = 'https://raw.githubusercontent.com/my-system/first-game/main/public';
 
-async function tryFetchValidVrmBytes(candidateUrl: string, isBlobUrl: boolean): Promise<ArrayBuffer | null> {
+interface VrmBufferResult {
+  buffer: ArrayBuffer;
+  source: 'local' | 'github_cdn' | 'custom_blob';
+  sourceUrl: string;
+  durationMs: number;
+}
+
+const vrmFetchMetaCache = new Map<string, Omit<VrmBufferResult, 'buffer'>>();
+
+export function clearVrmBufferCache(): void {
+  vrmBufferCache.clear();
+  vrmFetchMetaCache.clear();
+}
+
+interface SingleFetchAttempt {
+  buffer: ArrayBuffer | null;
+  httpStatus: number | null;
+  error: string;
+  durationMs: number;
+}
+
+async function tryFetchValidVrmBytes(
+  candidateUrl: string,
+  isBlobUrl: boolean,
+): Promise<SingleFetchAttempt> {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const fetchUrl = isBlobUrl ? candidateUrl : appendCacheBustIfNeeded(candidateUrl);
   try {
-    const res = await fetch(candidateUrl);
-    if (!res.ok) return null;
+    const res = await fetch(fetchUrl, isBlobUrl ? undefined : { cache: 'no-store' });
+    const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    if (!res.ok) {
+      return {
+        buffer: null,
+        httpStatus: res.status,
+        error: `HTTP ${res.status} ${res.statusText || ''}`.trim(),
+        durationMs: dt,
+      };
+    }
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!isBlobUrl && contentType.includes('text/html')) {
-      return null;
+      return {
+        buffer: null,
+        httpStatus: res.status,
+        error: 'Server mengembalikan HTML fallback (file .vrm tidak tersedia)',
+        durationMs: dt,
+      };
     }
     const buf = await res.arrayBuffer();
+    const dtDone = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     if (buf.byteLength === 0 || buf.byteLength > MAX_CUSTOM_VRM_BYTES) {
-      return null;
+      return {
+        buffer: null,
+        httpStatus: res.status,
+        error: `Ukuran file tidak valid (${buf.byteLength} B)`,
+        durationMs: dtDone,
+      };
     }
     if (!hasValidGlbMagicHeader(new Uint8Array(buf, 0, 4))) {
-      return null;
+      return {
+        buffer: null,
+        httpStatus: res.status,
+        error: 'Header biner bukan glTF/VRM valid (mungkin HTML/korup)',
+        durationMs: dtDone,
+      };
     }
-    return buf;
-  } catch {
-    return null;
+    return { buffer: buf, httpStatus: res.status, error: '', durationMs: dtDone };
+  } catch (err) {
+    const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    const msg = err instanceof Error ? err.message : String(err);
+    return { buffer: null, httpStatus: null, error: msg || 'Network/CORS error', durationMs: dt };
   }
 }
 
 async function fetchVrmBuffer(url: string): Promise<ArrayBuffer | null> {
+  const mode = getAssetLoaderMode();
+  if (mode === 'fallback') {
+    recordAssetFetch(url, 'vrm', {
+      status: 'skipped_fallback',
+      localError: 'Mode paksa fallback 3D aktif',
+      cdnError: '',
+    });
+    return null;
+  }
+
   const isBlobUrl = url.startsWith('blob:');
   if (!isBlobUrl) {
     const cached = vrmBufferCache.get(url);
     if (cached) return cached;
   }
 
-  const promise = (async () => {
-    const primary = await tryFetchValidVrmBytes(url, isBlobUrl);
-    if (primary) return primary;
+  recordAssetFetch(url, 'vrm', {
+    status: 'loading',
+    sourceUrl: url,
+    localHttpStatus: null,
+    localError: '',
+    cdnHttpStatus: null,
+    cdnError: '',
+  });
 
-    // Fallback to GitHub Raw CDN for built-in relative /models/*.vrm assets when sandboxed
-    // preview environments (e.g., Google AI Studio) omit .vrm binary files from workspace sync.
-    if (!isBlobUrl && url.startsWith('/') && !url.startsWith('//')) {
-      return tryFetchValidVrmBytes(`${GITHUB_RAW_PUBLIC_BASE}${url}`, false);
+  const promise = (async () => {
+    const canTryCdn = !isBlobUrl && url.startsWith('/') && !url.startsWith('//');
+    const cdnUrl = `${GITHUB_RAW_PUBLIC_BASE}${url}`;
+
+    if (mode !== 'cdn' || !canTryCdn) {
+      const primary = await tryFetchValidVrmBytes(url, isBlobUrl);
+      if (primary.buffer) {
+        const src = isBlobUrl ? 'custom_blob' : 'local';
+        vrmFetchMetaCache.set(url, {
+          source: src,
+          sourceUrl: url,
+          durationMs: primary.durationMs,
+        });
+        recordAssetFetch(url, 'vrm', {
+          status: isBlobUrl ? 'ok_blob' : 'ok_local',
+          sourceUrl: url,
+          localHttpStatus: primary.httpStatus,
+          localError: '',
+          sizeBytes: primary.buffer.byteLength,
+          durationMs: primary.durationMs,
+        });
+        return primary.buffer;
+      }
+
+      recordAssetFetch(url, 'vrm', {
+        status: canTryCdn ? 'loading' : 'error',
+        localHttpStatus: primary.httpStatus,
+        localError: primary.error,
+        durationMs: primary.durationMs,
+      });
+
+      if (!canTryCdn) {
+        return null;
+      }
+    } else {
+      recordAssetFetch(url, 'vrm', {
+        status: 'loading',
+        localError: 'Dilewati (mode Paksa CDN GitHub)',
+      });
     }
+
+    // Fallback (or forced mode) to GitHub Raw CDN for built-in /models/*.vrm assets
+    const cdnAttempt = await tryFetchValidVrmBytes(cdnUrl, false);
+    if (cdnAttempt.buffer) {
+      vrmFetchMetaCache.set(url, {
+        source: 'github_cdn',
+        sourceUrl: cdnUrl,
+        durationMs: cdnAttempt.durationMs,
+      });
+      recordAssetFetch(url, 'vrm', {
+        status: 'ok_cdn',
+        sourceUrl: cdnUrl,
+        cdnHttpStatus: cdnAttempt.httpStatus,
+        cdnError: '',
+        sizeBytes: cdnAttempt.buffer.byteLength,
+        durationMs: cdnAttempt.durationMs,
+      });
+      return cdnAttempt.buffer;
+    }
+
+    recordAssetFetch(url, 'vrm', {
+      status: 'error',
+      sourceUrl: cdnUrl,
+      cdnHttpStatus: cdnAttempt.httpStatus,
+      cdnError: cdnAttempt.error || 'Gagal mengunduh VRM dari GitHub Raw CDN',
+      durationMs: cdnAttempt.durationMs,
+    });
     return null;
   })();
 
@@ -214,7 +349,10 @@ async function fetchVrmBuffer(url: string): Promise<ArrayBuffer | null> {
   return promise;
 }
 
-async function loadFreshVrmInstance(url: string): Promise<VRM | null> {
+async function loadFreshVrmInstance(
+  url: string,
+): Promise<{ vrm: VRM; sizeBytes: number; source: 'local' | 'github_cdn' | 'custom_blob'; loadMs: number } | null> {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const buffer = await fetchVrmBuffer(url);
   if (!buffer) return null;
 
@@ -237,8 +375,27 @@ async function loadFreshVrmInstance(url: string): Promise<VRM | null> {
     loader.register((parser) => new VRMLoaderPlugin(parser));
     const gltf = await loader.parseAsync(buffer.slice(0), '');
     const vrm = gltf.userData?.vrm as VRM | undefined;
-    return vrm ?? null;
-  } catch {
+    if (!vrm) {
+      recordAssetFetch(url, 'vrm', {
+        status: 'error',
+        cdnError: 'Parse berhasil tetapi ekstensi VRM tidak ditemukan di glTF',
+      });
+      return null;
+    }
+    const meta = vrmFetchMetaCache.get(url);
+    const loadMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    return {
+      vrm,
+      sizeBytes: buffer.byteLength,
+      source: meta?.source ?? (url.startsWith('blob:') ? 'custom_blob' : 'local'),
+      loadMs: meta?.durationMs ?? loadMs,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    recordAssetFetch(url, 'vrm', {
+      status: 'error',
+      cdnError: `Parse VRM error: ${msg}`,
+    });
     return null;
   }
 }
@@ -801,15 +958,37 @@ function setVrmExpressionSafe(
 export async function attachVrmCharacterAndWeapon(
   rigRoot: THREE.Group,
   fallbackBodyGroup: THREE.Group,
-  opts: AttachVrmOptions,
+  opts: AttachVrmOptions & { reportAsActivePlayer?: boolean },
 ): Promise<GlbCharacterController | null> {
-  const vrm = await loadFreshVrmInstance(opts.vrmUrl);
-  if (!vrm) return null;
+  const loaded = await loadFreshVrmInstance(opts.vrmUrl);
+  if (!loaded) return null;
+  const { vrm, sizeBytes, source, loadMs } = loaded;
 
   VRMUtils.rotateVRM0(vrm);
   prepareVrmScene(vrm);
 
   const cachedMaterials = scanAndCacheVrmMaterials(vrm);
+  if (opts.reportAsActivePlayer !== false) {
+    let boneCount = 0;
+    vrm.scene.traverse((o) => {
+      if ((o as THREE.Bone).isBone) boneCount += 1;
+    });
+    setActivePlayerRigDiagnostic({
+      kind: 'vrm',
+      url: opts.vrmUrl,
+      source,
+      sizeBytes,
+      loadMs,
+      materialCount: vrm.materials?.length ?? cachedMaterials.length,
+      boneCount,
+      note:
+        source === 'github_cdn'
+          ? 'Dimuat dari GitHub Raw CDN (fallback otomatis sandbox).'
+          : source === 'custom_blob'
+            ? 'Model .vrm kustom pengguna aktif dengan MToon + SpringBone.'
+            : 'Model .vrm lokal aktif dengan MToon + SpringBone + Mixamo retarget.',
+    });
+  }
 
   vrm.scene.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(vrm.scene);
@@ -1052,11 +1231,12 @@ export async function attachVrmNpc(
   fallbackMeshes: THREE.Object3D[],
   opts: { vrmUrl: string; appearance: CharacterAppearance; height?: number },
 ): Promise<VrmNpcHandle | null> {
-  const [vrm, standIdleFbx] = await Promise.all([
+  const [loadedNpc, standIdleFbx] = await Promise.all([
     loadFreshVrmInstance(opts.vrmUrl),
     loadFbxSafe('/models/mocap_stand_idle.fbx'),
   ]);
-  if (!vrm) return null;
+  if (!loadedNpc) return null;
+  const vrm = loadedNpc.vrm;
 
   VRMUtils.rotateVRM0(vrm);
   prepareVrmScene(vrm);

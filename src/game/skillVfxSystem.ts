@@ -52,6 +52,7 @@ export interface SkillVfxSystem {
   triggerElementalReactionVfx: (params: ElementalReactionVfxParams) => void;
   triggerObeliskBeamVfx: (params: ObeliskBeamVfxParams) => void;
   triggerObeliskShatterVfx: (x: number, y: number, z: number, color?: string) => void;
+  triggerTimeSlowRift: (x: number, y: number, z: number, accentColor?: string) => void;
   update: (dt: number) => void;
   dispose: () => void;
 }
@@ -866,6 +867,128 @@ export function createSkillVfxSystem(scene: THREE.Scene): SkillVfxSystem {
   const triggerSkillVfx = (p: SkillVfxTriggerParams) => {
     const root = new THREE.Group();
     const gy = Math.max(p.targetY, groundHeightAt(p.targetX, p.targetZ));
+
+    // --- UPGRADED AAA JOB-SPECIFIC CINEMATIC OVERLAY LAYER (Applies across ALL 4 Jobs) ---
+    const spawnJobSignatureSuperLayer = () => {
+      const fxRoot = new THREE.Group();
+      const baseCol = p.color || '#38bdf8';
+      const parsedCol = new THREE.Color(baseCol);
+      const isSolar =
+        p.effectType === 'aegis_dome' ||
+        p.effectType === 'lance_drop' ||
+        (parsedCol.r > 0.85 && parsedCol.g > 0.62 && parsedCol.b < 0.45);
+      const isUmbral =
+        p.effectType === 'eclipse_cross' ||
+        p.effectType === 'shadow_flurry' ||
+        (parsedCol.r > 0.72 && parsedCol.g < 0.35);
+      const isArcane =
+        p.effectType === 'arcane_barrage' ||
+        p.effectType === 'heal_aura' ||
+        (parsedCol.b > 0.75 && parsedCol.r > 0.55);
+
+      const primaryHex = isSolar
+        ? '#fde047'
+        : isUmbral
+          ? '#f43f5e'
+          : isArcane
+            ? '#c084fc'
+            : '#38bdf8';
+      const secondaryHex = isSolar
+        ? '#f97316'
+        : isUmbral
+          ? '#a855f7'
+          : isArcane
+            ? '#67e8f9'
+            : '#6ee7b7';
+
+      const cx = p.effectType === 'heal_aura' || p.effectType === 'aegis_dome' ? p.startX : p.targetX;
+      const cz = p.effectType === 'heal_aura' || p.effectType === 'aegis_dome' ? p.startZ : p.targetZ;
+      const cy = Math.max(gy, groundHeightAt(cx, cz));
+      const rad = Math.max(2.4, Math.min(7.5, p.radius || 3.8));
+
+      // 1. Twin counter-tilted glowing orbital ribbon rings (Signature Anime Impact)
+      const ringA = new THREE.Mesh(torusRibbonGeo, makeBasicMat(primaryHex, { opacity: 0.86 }));
+      const ringB = new THREE.Mesh(torusRibbonGeo, makeBasicMat(secondaryHex, { opacity: 0.78 }));
+      ringA.position.set(cx, cy + 1.35, cz);
+      ringB.position.set(cx, cy + 1.35, cz);
+      ringA.rotation.set(Math.PI * 0.42, p.yaw, 0.35);
+      ringB.rotation.set(-Math.PI * 0.38, p.yaw + 0.9, -0.45);
+      fxRoot.add(ringA, ringB);
+
+      // 2. Job-specific geometric spectacle:
+      //    - Valkyrie (Solar): 6 orbiting golden spears + twin radiant wing crescents
+      //    - Shadowblade (Umbral): 5 jagged crimson-violet dimensional lightning rifts
+      //    - Arcanist (Arcane): 8 orbiting celestial star-crystals + vertical starlight beam filaments
+      //    - Bladeweaver (Aero): 6 spiraling aero-cyclone wind-blade shards + triple air-shock crescent
+      const satellites: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; baseAng: number; hOff: number; rMul: number }[] = [];
+      const count = isArcane ? 8 : isUmbral ? 5 : 6;
+
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2;
+        const satMat = makeBasicMat(i % 2 === 0 ? '#ffffff' : primaryHex, { opacity: 0.92 });
+        let geo: THREE.BufferGeometry = crystalShardGeo;
+        if (isUmbral) geo = lightningGeo;
+        else if (isSolar) geo = unitCylinderGeo;
+
+        const m = new THREE.Mesh(geo, satMat);
+        const rMul = 0.55 + (i % 3) * 0.22;
+        const hOff = isSolar ? 1.7 + (i % 2) * 0.6 : 0.9 + (i % 3) * 0.55;
+        m.position.set(cx + Math.cos(ang) * rad * rMul, cy + hOff, cz + Math.sin(ang) * rad * rMul);
+        if (isSolar) {
+          m.scale.set(0.08, 2.1, 0.08);
+          m.rotation.set(0.32 * Math.cos(ang), 0, 0.32 * Math.sin(ang));
+        } else if (isUmbral) {
+          m.scale.set(0.95, 1.35, 0.95);
+          m.rotation.set((i - 2) * 0.25, ang, (i % 2 === 0 ? 1 : -1) * 0.42);
+        } else if (isArcane) {
+          m.scale.set(0.34, 0.72, 0.34);
+          m.rotation.set(0.2, ang, 0.35);
+        } else {
+          // Bladeweaver aero wind-blades
+          m.scale.set(0.24, 0.92, 0.14);
+          m.rotation.set(Math.PI * 0.38, ang, 0.6);
+        }
+        fxRoot.add(m);
+        satellites.push({ mesh: m, mat: satMat, baseAng: ang, hOff, rMul });
+      }
+
+      // 3. Signature energy flash flare crescent at impact altitude
+      const flareShader = makeSlashShaderMat('#ffffff', primaryHex, 0.95);
+      const flareArc = new THREE.Mesh(polarCrescentGeo, flareShader.mat);
+      flareArc.position.set(cx, cy + (isSolar ? 1.8 : 1.15), cz);
+      flareArc.rotation.set(isSolar ? -Math.PI * 0.18 : -Math.PI * 0.44, p.yaw, isUmbral ? 0.65 : 0.15);
+      fxRoot.add(flareArc);
+
+      registerEffect(fxRoot, isArcane ? 0.95 : 0.78, (t, dt) => {
+        const pop = Math.min(1, t * 5.2);
+        const fade = Math.max(0, 1 - Math.pow(t, 1.45));
+        const ringScale = Math.max(0.1, rad * (0.35 + pop * 0.62 + t * 0.28));
+        ringA.scale.setScalar(ringScale);
+        ringB.scale.setScalar(ringScale * 0.84);
+        ringA.rotation.z += dt * (isUmbral ? 9.5 : 6.2);
+        ringB.rotation.z -= dt * (isArcane ? 7.8 : 5.4);
+        (ringA.material as THREE.MeshBasicMaterial).opacity = 0.86 * fade;
+        (ringB.material as THREE.MeshBasicMaterial).opacity = 0.78 * fade;
+
+        flareShader.uniforms.uTime.value = elapsedTime;
+        flareShader.uniforms.uProgress.value = t;
+        flareShader.uniforms.uOpacity.value = 0.95 * fade;
+        flareArc.scale.setScalar(Math.max(0.2, rad * (0.38 + t * 0.48)));
+        flareArc.rotation.z += dt * (isUmbral ? 11.5 : 7.5);
+
+        const spinSpeed = isArcane ? 5.2 : isUmbral ? 8.0 : 6.8;
+        for (let i = 0; i < satellites.length; i++) {
+          const s = satellites[i];
+          const curAng = s.baseAng + t * spinSpeed * (isSolar ? -1 : 1);
+          const curR = rad * s.rMul * (0.55 + t * 0.85);
+          const lift = isSolar ? t * 2.2 : isArcane ? Math.sin(t * Math.PI) * 1.4 : t * 1.15;
+          s.mesh.position.set(cx + Math.cos(curAng) * curR, cy + s.hOff + lift, cz + Math.sin(curAng) * curR);
+          s.mesh.rotation.y += dt * 7.5;
+          s.mat.opacity = 0.92 * fade;
+        }
+      });
+    };
+    spawnJobSignatureSuperLayer();
 
     // --- ARCANIST: ARCANE BARRAGE (Hovering Multi-Ring Astral Circles + Converging Starlight Pillars + Nebula Burst) ---
     if (p.effectType === 'arcane_barrage') {
@@ -2499,6 +2622,82 @@ export function createSkillVfxSystem(scene: THREE.Scene): SkillVfxSystem {
     scene.remove(container);
   };
 
+  const triggerTimeSlowRift = (x: number, y: number, z: number, accentColor = '#38bdf8') => {
+    const root = new THREE.Group();
+    const gy = Math.max(y, groundHeightAt(x, z));
+
+    // 1. Expanding WuWa Extreme-Evasion inverted-Fresnel Time-Dilation Sphere
+    const riftDomeShader = makeDomeShaderMat(accentColor, '#6366f1', {
+      hexScale: 6.2,
+      opacity: 0.72,
+    });
+    const riftDome = new THREE.Mesh(domeSphereGeo, riftDomeShader.mat);
+    riftDome.position.set(x, gy + 1.0, z);
+    root.add(riftDome);
+
+    // 2. Counter-rotating Clockwork Time-Rift Ground Sigils
+    const sigilOuter = spawnRunicSigilDisc(root, accentColor, '#818cf8', x, gy, z, 3.8, 2, 0.95);
+    const sigilInner = spawnRunicSigilDisc(root, '#e0f2fe', accentColor, x, gy + 0.04, z, 2.2, 1, 0.95);
+
+    // 3. Expanding chromatic shock-ring halo
+    const haloMat = makeBasicMat('#7dd3fc', { opacity: 0.95 });
+    const haloRing = new THREE.Mesh(torusRibbonGeo, haloMat);
+    haloRing.position.set(x, gy + 1.05, z);
+    haloRing.rotation.x = Math.PI * 0.5;
+    root.add(haloRing);
+
+    // 4. 8 Radial time-fracture streaks bursting outward
+    const streaks: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; ang: number }[] = [];
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      const mat = makeBasicMat(i % 2 === 0 ? '#ffffff' : accentColor, { opacity: 0.95 });
+      const mesh = new THREE.Mesh(unitCylinderGeo, mat);
+      orientCylinderBetween(
+        mesh,
+        x + Math.cos(ang) * 0.7,
+        gy + 1.0,
+        z + Math.sin(ang) * 0.7,
+        x + Math.cos(ang) * 4.8,
+        gy + 1.15 + (i % 2) * 0.5,
+        z + Math.sin(ang) * 4.8,
+        0.045,
+      );
+      root.add(mesh);
+      streaks.push({ mesh, mat, ang });
+    }
+
+    registerEffect(root, 1.35, (t, dt) => {
+      const expand = 1 - Math.pow(1 - Math.min(1, t * 2.2), 3);
+      const fade = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+
+      riftDomeShader.uniforms.uTime.value = elapsedTime * 0.45;
+      riftDomeShader.uniforms.uOpacity.value = 0.58 * fade * (1 - t * 0.35);
+      riftDome.scale.setScalar(Math.max(0.2, 0.45 + expand * 4.6));
+      riftDome.rotation.y += dt * 0.5;
+
+      sigilOuter.uniforms.uTime.value = elapsedTime * 0.35;
+      sigilOuter.uniforms.uProgress.value = t;
+      sigilOuter.uniforms.uOpacity.value = 0.92 * fade;
+      sigilOuter.mesh.scale.setScalar(2.6 + expand * 3.8);
+      sigilOuter.mesh.rotation.z += dt * 1.4;
+
+      sigilInner.uniforms.uTime.value = elapsedTime * 0.5;
+      sigilInner.uniforms.uProgress.value = t;
+      sigilInner.uniforms.uOpacity.value = 0.95 * fade;
+      sigilInner.mesh.scale.setScalar(1.4 + expand * 2.1);
+      sigilInner.mesh.rotation.z -= dt * 2.6;
+
+      haloRing.scale.setScalar(Math.max(0.2, 0.8 + expand * 7.2));
+      haloMat.opacity = Math.max(0, 0.95 * (1 - t * 1.35));
+
+      const streakFade = Math.max(0, 1 - t * 2.4);
+      for (const st of streaks) {
+        st.mat.opacity = 0.95 * streakFade;
+        st.mesh.scale.y = 1 + t * 1.6;
+      }
+    });
+  };
+
   return {
     triggerSkillVfx,
     triggerBossAttackVfx,
@@ -2507,6 +2706,7 @@ export function createSkillVfxSystem(scene: THREE.Scene): SkillVfxSystem {
     triggerElementalReactionVfx,
     triggerObeliskBeamVfx,
     triggerObeliskShatterVfx,
+    triggerTimeSlowRift,
     update,
     dispose,
   };

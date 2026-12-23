@@ -27,6 +27,10 @@ import {
 } from './jobCombatChoreography';
 import { createMixamoRetargeter, type MixamoRetargeter } from './mixamoRetargeter';
 import { attachVrmCharacterAndWeapon } from './vrmCharacterRig';
+import {
+  getAssetLoaderMode,
+  setActivePlayerRigDiagnostic,
+} from './assetLoaderDiagnostics';
 
 export type { GlbCharacterMotion, JobActionMotionExtras };
 export type ExtendedCharacterMotion = GlbCharacterMotion & JobActionMotionExtras;
@@ -157,6 +161,7 @@ export interface AttachGlbOptions {
   weaponPath?: string;
   classId?: ClassId;
   appearance?: CharacterAppearance;
+  reportAsActivePlayer?: boolean;
 }
 
 /**
@@ -174,10 +179,39 @@ export async function attachGlbCharacterAndWeapon(
   const gender: GenderId = opts?.gender ?? 'female';
   const classId: ClassId = opts?.classId ?? 'bladeweaver';
   const wantVrm = opts?.modelFormat !== 'glb';
+  const reportActive = opts?.reportAsActivePlayer !== false;
   const vrmUrl =
     opts?.customVrmUrl || (gender === 'male' ? '/models/character_male.vrm' : '/models/character.vrm');
   const charGlbUrl = opts?.modelPath ?? (gender === 'male' ? '/models/character_male.glb' : '/models/character.glb');
   const swordGlbUrl = opts?.weaponPath ?? (gender === 'male' ? '/models/sword_male.glb' : '/models/sword.glb');
+
+  if (getAssetLoaderMode() === 'fallback') {
+    fallbackBodyGroup.visible = true;
+    if (reportActive) {
+      setActivePlayerRigDiagnostic({
+        kind: 'procedural',
+        url: 'procedural://anime-character-mesh',
+        source: 'procedural',
+        sizeBytes: 0,
+        loadMs: 0,
+        materialCount: 0,
+        boneCount: 0,
+        note: 'Mode Paksa Fallback 3D aktif (karakter anime procedural langsung).',
+      });
+    }
+    return {
+      hasGlbCharacter: false,
+      hasSkeletalAnimation: false,
+      setState: () => {},
+      update: () => {},
+      applyAppearance: (appearance) => {
+        const b = THREE.MathUtils.clamp(appearance.buildScale || 1, 0.72, 1.38);
+        const h = THREE.MathUtils.clamp(appearance.heightScale || 1, 0.72, 1.38);
+        fallbackBodyGroup.scale.set(b, h, b);
+      },
+      dispose: () => {},
+    };
+  }
 
   const [
     mocapIdleFbx,
@@ -218,6 +252,7 @@ export async function attachGlbCharacterAndWeapon(
       onApplySwordTint: applySwordGlowTint,
       classId,
       appearance: opts?.appearance,
+      reportAsActivePlayer: reportActive,
     });
     if (vrmCtrl) {
       return vrmCtrl;
@@ -401,6 +436,37 @@ export async function attachGlbCharacterAndWeapon(
     fallbackWeaponPivot.clear();
     fallbackWeaponPivot.add(weaponSet.rightWeapon);
     mountedWeaponPivots.push(weaponSet.rightWeapon);
+  }
+
+  if (reportActive) {
+    if (idleFbx) {
+      setActivePlayerRigDiagnostic({
+        kind: 'fbx',
+        url: '/models/character_idle.fbx',
+        source: getAssetLoaderMode() === 'cdn' ? 'github_cdn' : 'local',
+        note: wantVrm
+          ? 'VRM gagal dimuat -> fallback otomatis ke FBX Mixamo.'
+          : 'Model FBX Mixamo aktif.',
+      });
+    } else if (autoRig || glbModel) {
+      setActivePlayerRigDiagnostic({
+        kind: 'glb',
+        url: charGlbUrl,
+        source: getAssetLoaderMode() === 'cdn' ? 'github_cdn' : 'local',
+        note: wantVrm
+          ? 'VRM gagal dimuat -> fallback otomatis ke karakter GLB.'
+          : 'Model GLB Hunyuan3D aktif dengan auto-rig 16 tulang.',
+      });
+    } else {
+      setActivePlayerRigDiagnostic({
+        kind: 'procedural',
+        url: 'procedural://anime-character-mesh',
+        source: 'procedural',
+        sizeBytes: 0,
+        loadMs: 0,
+        note: 'VRM & GLB gagal dimuat -> fallback ke model anime procedural 3D.',
+      });
+    }
   }
 
   let buildScaleFactor = THREE.MathUtils.clamp(opts?.appearance?.buildScale || 1, 0.72, 1.38);

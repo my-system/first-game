@@ -814,29 +814,46 @@ export function buildVrmAccessory(
       new THREE.MeshStandardMaterial({
         color: '#facc15',
         emissive: new THREE.Color('#ca8a04'),
-        emissiveIntensity: 0.45,
-        metalness: 0.85,
-        roughness: 0.2,
+        emissiveIntensity: 0.52,
+        metalness: 0.88,
+        roughness: 0.18,
       }),
     );
     const cyanAuraMat = track(
       disposables,
       new THREE.MeshStandardMaterial({
-        color: '#67e8f9',
-        emissive: auraCol.clone().lerp(new THREE.Color('#38bdf8'), 0.5),
-        emissiveIntensity: 1.05,
-        roughness: 0.15,
-        metalness: 0.4,
+        color: '#a5f3fc',
+        emissive: auraCol.clone().lerp(new THREE.Color('#38bdf8'), 0.55),
+        emissiveIntensity: 1.15,
+        roughness: 0.12,
+        metalness: 0.45,
       }),
     );
 
-    addSculptedMesh(haloAnchor, new THREE.TorusGeometry(0.185, 0.008, 10, 36), goldMat, disposables, false);
-    addSculptedMesh(haloAnchor, new THREE.TorusGeometry(0.14, 0.011, 10, 32), cyanAuraMat, disposables, false);
+    // Delicate orbital gold ring + glowing inner astral ring
+    addSculptedMesh(haloAnchor, new THREE.TorusGeometry(0.195, 0.0055, 10, 40), goldMat, disposables, false);
+    addSculptedMesh(haloAnchor, new THREE.TorusGeometry(0.145, 0.008, 10, 32), cyanAuraMat, disposables, false);
 
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      const node = addSculptedMesh(haloAnchor, new THREE.OctahedronGeometry(0.018, 0), cyanAuraMat, disposables, false);
-      node.position.set(Math.cos(a) * 0.185, Math.sin(a) * 0.185, 0);
+    // Signature Golden Crescent-Moon Crown perched beside the right temple
+    const crescent = addSculptedMesh(
+      root,
+      new THREE.TorusGeometry(0.088, 0.014, 10, 28, Math.PI * 1.25),
+      goldMat,
+      disposables,
+      false,
+    );
+    crescent.position.set(-0.085, 0.285, 0.03);
+    crescent.rotation.set(0.18, 0.25, 0.72);
+    const crescentGem = addSculptedMesh(root, new THREE.OctahedronGeometry(0.024, 0), cyanAuraMat, disposables, false);
+    crescentGem.scale.set(0.75, 1.45, 0.75);
+    crescentGem.position.set(-0.125, 0.34, 0.035);
+
+    // Floating cyan crystal diamonds orbiting the halo
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const node = addSculptedMesh(haloAnchor, new THREE.OctahedronGeometry(0.017, 0), cyanAuraMat, disposables, false);
+      node.scale.set(0.7, 1.5, 0.7);
+      node.position.set(Math.cos(a) * 0.195, Math.sin(a) * 0.195, (i % 2 === 0 ? 1 : -1) * 0.015);
     }
 
     return {
@@ -845,6 +862,7 @@ export function buildVrmAccessory(
       update: (elapsed: number) => {
         haloAnchor.rotation.z = elapsed * 0.78;
         haloAnchor.position.y = 0.3 + Math.sin(elapsed * 2.4) * 0.012;
+        crescentGem.rotation.y = elapsed * 1.6;
       },
       dispose: () => disposables.forEach((d) => d.dispose()),
     };

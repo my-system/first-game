@@ -6,6 +6,8 @@ export interface MobileTouchControlsProps {
   visible: boolean;
   isGliding: boolean;
   dashCooldown: number;
+  dashCharges?: number;
+  maxDashCharges?: number;
   nearbyInteractLabel: string;
   onMoveInput: (normX: number, normZ: number) => void;
   onJumpPress: () => void;
@@ -23,6 +25,8 @@ export const MobileTouchControls = memo(function MobileTouchControls({
   visible,
   isGliding,
   dashCooldown,
+  dashCharges = 2,
+  maxDashCharges = 2,
   nearbyInteractLabel,
   onMoveInput,
   onJumpPress,
@@ -209,7 +213,7 @@ export const MobileTouchControls = memo(function MobileTouchControls({
 
   if (!visible) return null;
 
-  const dashCdRatio = dashCooldown > 0 ? Math.min(1, dashCooldown / 1.1) : 0;
+  const dashCdRatio = dashCooldown > 0 ? Math.min(1, dashCooldown / 2.25) : 0;
   const cleanedInteractText = nearbyInteractLabel.replace(/^\[E\]\s*/i, '');
 
   return (
@@ -292,12 +296,12 @@ export const MobileTouchControls = memo(function MobileTouchControls({
 
         {/* Mobility Action Pair: Dash / Perfect Dodge + Jump / Hold-to-Glide */}
         <div className="flex items-center gap-2.5">
-          {/* Dash / Perfect Dodge Button (48x48) */}
+          {/* Dash / Perfect Dodge Button (48x48) — 2-Charge Pips */}
           <button
             type="button"
             tabIndex={-1}
             onPointerDown={handleDashPointerDown}
-            aria-label="Dash dan Perfect Dodge"
+            aria-label={`Dash dan Perfect Dodge (${dashCharges}/${maxDashCharges})`}
             style={{ width: 48, height: 48, touchAction: 'none' }}
             className={`relative rounded-full border-[1.5px] flex flex-col items-center justify-center overflow-hidden active:scale-95 transition-transform cursor-pointer ${
               dashCooldown > 0
@@ -311,9 +315,19 @@ export const MobileTouchControls = memo(function MobileTouchControls({
                 style={{ height: `${Math.round(dashCdRatio * 100)}%` }}
               />
             ) : null}
-            <Wind className="relative z-10 w-4 h-4 text-[#7dd3fc]" />
-            <span className="relative z-10 text-[8px] font-mono-num font-bold leading-none mt-0.5">
-              {dashCooldown > 0 ? `${dashCooldown.toFixed(1)}s` : 'DASH'}
+            <div className="relative z-10 flex items-center gap-1 mb-0.5">
+              {Array.from({ length: maxDashCharges }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className={`w-2 h-1 rounded-full ${
+                    idx < dashCharges ? 'bg-[#38bdf8]' : 'bg-white/20'
+                  }`}
+                />
+              ))}
+            </div>
+            <Wind className="relative z-10 w-3.5 h-3.5 text-[#7dd3fc]" />
+            <span className="relative z-10 text-[7px] font-mono-num font-bold leading-none mt-0.5">
+              {dashCooldown > 0 ? `${dashCooldown.toFixed(1)}s` : `${dashCharges}/${maxDashCharges}`}
             </span>
           </button>
 

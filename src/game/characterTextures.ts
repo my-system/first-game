@@ -167,6 +167,7 @@ export function createRealisticHeadSkinTexture(
   eyeColor: string,
   eyeStyle: CharacterAppearance['eyeStyle'],
   hairColor: string,
+  eyeColorSecondary?: string,
 ): THREE.CanvasTexture {
   const W = 1024;
   const H = 512;
@@ -182,9 +183,8 @@ export function createRealisticHeadSkinTexture(
   const deepShadow = baseCol.clone().multiply(new THREE.Color(0.68, 0.54, 0.50));
   const softBlush = baseCol.clone().lerp(new THREE.Color('#e06875'), 0.48);
   const browCol = new THREE.Color(hairColor).multiplyScalar(0.65);
-  const irisCol = new THREE.Color(eyeColor);
-  const irisDark = irisCol.clone().multiplyScalar(0.26);
-  const irisBright = irisCol.clone().lerp(new THREE.Color('#ffffff'), 0.56);
+  const irisColPrimary = new THREE.Color(eyeColor);
+  const irisColSecondary = new THREE.Color(eyeColorSecondary || eyeColor);
 
   const rgba = (col: THREE.Color, a: number) =>
     `rgba(${Math.round(col.r * 255)},${Math.round(col.g * 255)},${Math.round(col.b * 255)},${a})`;
@@ -301,7 +301,10 @@ export function createRealisticHeadSkinTexture(
     ctx.arc(-side * (eyeW * 0.92), 2.5, 5.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // Multi-layered jewel-like semi-realistic iris
+    // Multi-layered jewel-like semi-realistic iris (supports heterochromia per eye!)
+    const irisCol = side === 1 ? irisColSecondary : irisColPrimary;
+    const irisDark = irisCol.clone().multiplyScalar(0.26);
+    const irisBright = irisCol.clone().lerp(new THREE.Color('#ffffff'), 0.56);
     const irisRx = eyeW * 0.58;
     const irisRy = eyeH * 0.88;
     const irisY = 0.8;

@@ -70,36 +70,54 @@ def reduce_and_save_raw(mesh, out_raw_path: str, max_faces: int):
     print(f'  [RAW] Tersimpan {out_raw_path} (<= {max_faces} tris)')
 
 
-# --- STAGE A: Multi-View Male Hero Shape ---
-male_raw = '/content/raw_meshes/character_male.glb'
-male_out = '/content/out_glb/character_male.glb'
-male_refs = ['male_hero_front.png', 'male_hero_back.png', 'male_hero_side.png']
-if (
-    not os.path.exists(male_out)
-    and not os.path.exists(male_raw)
-    and all(os.path.exists(f'/content/refs/{n}') for n in male_refs)
-):
-    print('[STAGE A] Memuat mv_pipe -> generate shape character_male...')
+# --- STAGE A: Multi-View Characters (Astral Heroine + Male Hero) ---
+MV_JOBS = [
+    (
+        'astral_hero.glb',
+        ['astral_hero_front.png', 'astral_hero_back.png', 'astral_hero_side.png'],
+        32000,
+        108,
+    ),
+    (
+        'character_male.glb',
+        ['male_hero_front.png', 'male_hero_back.png', 'male_hero_side.png'],
+        28000,
+        42,
+    ),
+]
+pending_mv = [
+    (out_name, refs, max_faces, seed)
+    for (out_name, refs, max_faces, seed) in MV_JOBS
+    if not os.path.exists(f'/content/out_glb/{out_name}')
+    and not os.path.exists(f'/content/raw_meshes/{out_name}')
+    and all(os.path.exists(f'/content/refs/{n}') for n in refs)
+]
+if pending_mv:
+    print(f'[STAGE A] Memuat mv_pipe -> generate {len(pending_mv)} karakter multi-view...')
     mv_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
         MV_MODEL,
         subfolder='hunyuan3d-dit-v2-mv',
         variant='fp16',
         use_safetensors=True,
     )
-    front_img = rembg(Image.open('/content/refs/male_hero_front.png').convert('RGBA'))
-    back_img = rembg(Image.open('/content/refs/male_hero_back.png').convert('RGBA'))
-    side_img = rembg(Image.open('/content/refs/male_hero_side.png').convert('RGBA'))
-    mesh = mv_pipe(
-        image={'front': front_img, 'back': back_img, 'right': side_img},
-        num_inference_steps=30,
-        octree_resolution=320,
-        generator=torch.manual_seed(42),
-    )[0]
-    reduce_and_save_raw(mesh, male_raw, max_faces=28000)
-    del mv_pipe, mesh
+    for out_name, refs, max_faces, seed in pending_mv:
+        print(f'  Multi-view shape {refs} -> {out_name}...')
+        front_img = rembg(Image.open(f'/content/refs/{refs[0]}').convert('RGBA'))
+        back_img = rembg(Image.open(f'/content/refs/{refs[1]}').convert('RGBA'))
+        side_img = rembg(Image.open(f'/content/refs/{refs[2]}').convert('RGBA'))
+        mesh = mv_pipe(
+            image={'front': front_img, 'back': back_img, 'right': side_img},
+            num_inference_steps=35,
+            octree_resolution=320,
+            generator=torch.manual_seed(seed),
+        )[0]
+        reduce_and_save_raw(mesh, f'/content/raw_meshes/{out_name}', max_faces=max_faces)
+        del mesh
+        free_vram()
+    del mv_pipe
     free_vram()
 else:
-    print('[STAGE A] Lewati (raw/out character_male sudah ada).')
+    print('[STAGE A] Lewati (semua raw/out multi-view sudah ada atau ref tidak ditemukan).')
 
 # --- STAGE B: Single-View Bosses, Skill Blade & Map Prop Shapes ---
 pending_single = [
@@ -134,9 +152,10 @@ else:
     print('[STAGE B] Lewati (semua raw/out single-view sudah ada).')
 
 # --- STAGE C: Paint Textures Sequentially (Resumable per file) ---
-PAINT_JOBS = [('male_hero_front.png', 'character_male.glb')] + [
-    (src, out) for (src, out, _) in SINGLE_JOBS
-]
+PAINT_JOBS = [
+    ('astral_hero_front.png', 'astral_hero.glb'),
+    ('male_hero_front.png', 'character_male.glb'),
+] + [(src, out) for (src, out, _) in SINGLE_JOBS]
 pending_paint = [
     (src, out)
     for (src, out) in PAINT_JOBS

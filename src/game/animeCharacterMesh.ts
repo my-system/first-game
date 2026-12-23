@@ -495,6 +495,7 @@ export function buildAnimeCharacterRig(
     appearance.eyeColor,
     appearance.eyeStyle,
     appearance.hairColor,
+    appearance.eyeColorSecondary,
   );
   const outfitTex = createOutfitFabricTexture(
     appearance.primaryColor,

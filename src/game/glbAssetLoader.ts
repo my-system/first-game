@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import {
+  appendCacheBustIfNeeded,
+  getAssetLoaderMode,
+  recordAssetFetch,
+  type AssetKind,
+} from './assetLoaderDiagnostics';
 
 let sharedToonGradient: THREE.DataTexture | null = null;
 const gltfLoader = new GLTFLoader();
@@ -10,6 +16,11 @@ const textureLoader = new THREE.TextureLoader();
 textureLoader.setCrossOrigin('anonymous');
 const gltfCache = new Map<string, Promise<GLTF | null>>();
 const fbxCache = new Map<string, Promise<THREE.Group | null>>();
+
+export function clearGlbAssetCaches(): void {
+  gltfCache.clear();
+  fbxCache.clear();
+}
 
 const GITHUB_RAW_PUBLIC_BASE = 'https://raw.githubusercontent.com/my-system/first-game/main/public';
 
@@ -54,25 +65,91 @@ function isLikelyHtmlFallback(buf: ArrayBuffer): boolean {
 async function fetchBinaryAssetWithFallback(
   url: string,
   validator: (buf: ArrayBuffer) => boolean,
+  kind: AssetKind = 'glb',
 ): Promise<ArrayBuffer | null> {
-  const tryOne = async (candidate: string): Promise<ArrayBuffer | null> => {
+  const mode = getAssetLoaderMode();
+  const canCdn = canFallbackToGithubRaw(url);
+
+  const tryOne = async (
+    candidate: string,
+  ): Promise<{ buf: ArrayBuffer | null; status: number | null; error: string; ms: number }> => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
-      const res = await fetch(candidate);
-      if (!res.ok) return null;
+      const fetchUrl = appendCacheBustIfNeeded(candidate);
+      const res = await fetch(fetchUrl, { cache: 'no-store' });
+      const ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      if (!res.ok) {
+        return { buf: null, status: res.status, error: `HTTP ${res.status}`, ms };
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html')) return null;
+      if (contentType.includes('text/html')) {
+        return { buf: null, status: res.status, error: 'HTML fallback (aset tidak ada)', ms };
+      }
       const buf = await res.arrayBuffer();
-      return validator(buf) ? buf : null;
-    } catch {
-      return null;
+      const msDone = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      if (!validator(buf)) {
+        return { buf: null, status: res.status, error: 'Format biner tidak valid', ms: msDone };
+      }
+      return { buf, status: res.status, error: '', ms: msDone };
+    } catch (err) {
+      const ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      const msg = err instanceof Error ? err.message : String(err);
+      return { buf: null, status: null, error: msg || 'Network error', ms };
     }
   };
 
-  const localBuf = await tryOne(url);
-  if (localBuf) return localBuf;
+  if (mode !== 'cdn' || !canCdn) {
+    const localAttempt = await tryOne(url);
+    if (localAttempt.buf) {
+      recordAssetFetch(url, kind, {
+        status: 'ok_local',
+        sourceUrl: url,
+        localHttpStatus: localAttempt.status,
+        localError: '',
+        sizeBytes: localAttempt.buf.byteLength,
+        durationMs: localAttempt.ms,
+      });
+      return localAttempt.buf;
+    }
 
-  if (canFallbackToGithubRaw(url)) {
-    return tryOne(`${GITHUB_RAW_PUBLIC_BASE}${url}`);
+    if (!canCdn) {
+      return null;
+    }
+
+    recordAssetFetch(url, kind, {
+      status: 'loading',
+      localHttpStatus: localAttempt.status,
+      localError: localAttempt.error,
+      durationMs: localAttempt.ms,
+    });
+  } else {
+    recordAssetFetch(url, kind, {
+      status: 'loading',
+      localError: 'Dilewati (mode Paksa CDN GitHub)',
+    });
+  }
+
+  if (canCdn) {
+    const cdnUrl = `${GITHUB_RAW_PUBLIC_BASE}${url}`;
+    const cdnAttempt = await tryOne(cdnUrl);
+    if (cdnAttempt.buf) {
+      recordAssetFetch(url, kind, {
+        status: 'ok_cdn',
+        sourceUrl: cdnUrl,
+        cdnHttpStatus: cdnAttempt.status,
+        cdnError: '',
+        sizeBytes: cdnAttempt.buf.byteLength,
+        durationMs: cdnAttempt.ms,
+      });
+      return cdnAttempt.buf;
+    }
+    recordAssetFetch(url, kind, {
+      status: 'error',
+      sourceUrl: cdnUrl,
+      cdnHttpStatus: cdnAttempt.status,
+      cdnError: cdnAttempt.error || 'CDN GitHub fetch gagal',
+      durationMs: cdnAttempt.ms,
+    });
   }
   return null;
 }
@@ -212,7 +289,7 @@ export function loadGlbSafe(url: string): Promise<GLTF | null> {
 
   const promise = (async () => {
     try {
-      const buf = await fetchBinaryAssetWithFallback(url, hasGlbMagic);
+      const buf = await fetchBinaryAssetWithFallback(url, hasGlbMagic, 'glb');
       if (!buf) return null;
       const gltf = await gltfLoader.parseAsync(buf, '');
       return gltf;
@@ -235,7 +312,11 @@ export function loadFbxSafe(url: string): Promise<THREE.Group | null> {
 
   const promise = (async () => {
     try {
-      const buf = await fetchBinaryAssetWithFallback(url, (b) => b.byteLength > 16 && !isLikelyHtmlFallback(b));
+      const buf = await fetchBinaryAssetWithFallback(
+        url,
+        (b) => b.byteLength > 16 && !isLikelyHtmlFallback(b),
+        'fbx',
+      );
       if (!buf) return null;
       const fbx = fbxLoader.parse(buf, '');
       return fbx;

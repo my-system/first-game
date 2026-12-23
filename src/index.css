@@ -43,16 +43,13 @@
 .anime-scroll::-webkit-scrollbar {
   width: 6px;
 }
-
 .anime-scroll::-webkit-scrollbar-track {
   background: rgba(15, 23, 42, 0.45);
 }
-
 .anime-scroll::-webkit-scrollbar-thumb {
   background: rgba(212, 175, 114, 0.45);
   border-radius: 3px;
 }
-
 .anime-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(212, 175, 114, 0.7);
 }
